@@ -1,0 +1,28 @@
+//! Fishcord: Vencord-style plugins in Rust for Discord's native client (Phoenix) and today's client.
+//!
+//! Fishcord works where every Discord client has to talk to Discord: the network. It runs as a small
+//! local HTTPS proxy between the client and Discord, terminating Discord's API and gateway hosts with
+//! its own name-constrained CA, and lets plugins change requests, responses and gateway events.
+
+pub mod app;
+pub mod ca;
+pub mod codec;
+pub mod config;
+#[cfg(target_os = "linux")]
+pub mod desktop;
+pub mod etf;
+pub mod gateway;
+pub mod launch;
+pub mod notify;
+pub mod plugins;
+pub mod proxy;
+pub mod rest;
+pub mod selftest;
+pub mod service;
+pub mod state;
+pub mod tray;
+#[cfg(target_os = "linux")]
+pub mod tray_linux;
+pub mod trust;
+pub mod val;
+pub mod vencord;

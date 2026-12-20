@@ -1,0 +1,124 @@
+# Fishcord
+
+**Vencord-style Discord plugins, ported to Rust and built for Discord Phoenix.**
+
+Discord Phoenix is Discord's Rust/GPUI rewrite of the desktop client: a ~460 MB native binary that draws its own UI with GPUI and embeds CEF only for a few web views. There is no JavaScript bundle to patch and no Asar to inject, which retires the whole Vencord/Testcord approach for Phoenix.
+
+Fishcord ports that plugin model to Rust and moves it down a layer: every Discord client, native or not, still has to talk to `discord.com` and `gateway.discord.gg`. Fishcord runs a small local HTTPS proxy between the client and Discord and lets plugins rewrite API requests, API responses and live gateway events. Plugins are Rust types compiled into the binary, live-reloaded from `config.toml`, and work against Phoenix and the classic Electron client alike.
+
+## Status
+
+- **Proxy core:** HTTPS `CONNECT` interception for Discord API + gateway hosts, local name-constrained CA (only `discord.com`, `discordapp.com`, `discord.gg`), JSON and Erlang ETF gateway codecs, `zlib-stream` and `zstd-stream` compression. All six gateway encoding/compression combinations round-trip against the live Discord gateway in `fishcord selftest`.
+- **Phoenix:** verified against the installed Phoenix `2.0.101989` build. Phoenix reads `HTTPS_PROXY` / `ALL_PROXY` and `SSL_CERT_FILE`; Fishcord's launcher sets all of them and generates a PEM bundle of public roots + the local CA. Phoenix's native stack (rustls-platform-verifier 0.7.1 → rustls-native-certs 0.8.5) trusts the bundle without root. Phoenix's CEF module uses the NSS database, which `fishcord trust` updates with `certutil`. A signed-out Phoenix run through Fishcord reached Discord's API through the proxy (e.g. `/science` was answered by `no_track`); gateway interception with a signed-in Phoenix session is not yet verified on this machine. `fishcord selftest` verifies the gateway bridge directly against `gateway.discord.gg`.
+- **Plugin API:** 17 plugins (below), mutable REST responses, local API replies, gateway event rewriting/dropping, outbound presence and message rewriting, live config reload, per-plugin typed settings.
+- **Not covered:** UI-only tweaks (custom CSS, extra panels, custom context-menu entries inside GPUI). Those would need per-build binary hooking and are not part of this network-layer port.
+
+## Install
+
+Requirements: Rust (edition 2024, 1.85+), and on Linux `certutil` (Arch: `nss`, Debian/Ubuntu: `libnss3-tools`, Fedora: `nss-tools`).
+
+```sh
+cargo build --release
+./target/release/fishcord setup
+```
+
+`setup` writes `~/.config/fishcord/config.toml`, creates the local CA under `~/.local/share/fishcord/`, imports plugin choices from Vencord / Testcord / Equicord / Vesktop settings if present, writes `ca-bundle.pem`, and trusts the CA in your NSS database. It also prints the detected Phoenix path.
+
+Then quit Discord fully and start it through Fishcord:
+
+```sh
+./target/release/fishcord launch
+```
+
+`launch` finds the newest `~/.config/discord/phoenix-*/Discord` wrapper (falling back to `discord-phoenix`, then the classic Electron launcher) and starts it with:
+
+- `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY` (and lowercase variants) pointed at `http://127.0.0.1:18463`
+- `NO_PROXY=localhost,127.0.0.1,::1`
+- `SSL_CERT_FILE=<data dir>/ca-bundle.pem`
+- `--proxy-server=<url>` for the embedded CEF views
+
+For another client or binary: `fishcord launch -- /path/to/client`.
+
+## CLI
+
+```
+fishcord run                 Run the proxy in the foreground
+fishcord launch [-- cmd...]  Run the proxy and launch Phoenix through it
+fishcord setup               First-time setup (config, CA, bundle, trust, import)
+fishcord trust | untrust     Add / remove the local CA from the NSS store
+fishcord plugins             List plugins, states, tags and upstream names
+fishcord enable|disable|toggle NAME
+fishcord config get PATH     Read any setting, e.g. plugins.keyword_notify.keywords
+fishcord config set PATH VAL Change any setting (TOML values; strings fallback)
+fishcord log [-n N]          Show deletions and edits saved by message_logger
+fishcord import-vencord FILE Import choices from Vencord/Testcord/Equicord settings
+fishcord selftest            Live check against real Discord (no login)
+fishcord paths               Show config, CA, bundle, log and detected Phoenix
+fishcord service ...         Windows service / systemd user service
+fishcord tray                Tray controller
+fishcord desktop ...         Linux app-menu entry + tray autostart
+```
+
+Environment: `FISHCORD_CONFIG`, `FISHCORD_DATA` move config/data, `FISHCORD_LOG=fishcord=debug` for verbose logs, `FISHCORD_NO_NOTIFY=1` disables desktop notifications.
+
+## Plugins
+
+| Plugin | Upstream | What it does |
+| --- | --- | --- |
+| `no_track` (on by default) | NoTrack | Blocks analytics and crash-report endpoints (`/science`, `/metrics`, `/error-reporting-proxy`). |
+| `silent_typing` | SilentTyping | Never sends typing indicators. |
+| `unindent` | Unindent | Strips shared indentation from code blocks you send or edit. |
+| `message_logger` | MessageLogger | Keeps deleted messages visible, shows edit history, saves everything to `logs/messages.jsonl`. |
+| `fake_nitro` | FakeNitro | Sends unusable emoji as linked images; unlocks emoji pickers by spoofing `premium_type`. |
+| `relationship_notifier` | RelationshipNotifier | Desktop notification when unfriended, cancelled/declined request, or removed from a server/group. |
+| `game_activity_toggle` | GameActivityToggle | Hides "Playing …" from your presence while enabled. |
+| `silent_read` | SilentRead | Swallows read acknowledgements, so DMs don't show "Seen". |
+| `original_images` | FixImagesQuality | Rewrites attachment/embed `proxy_url` back to the original CDN URL (gateway + REST). |
+| `clear_urls` | ClearURLs | Strips `utm_*`, `fbclid`, `gclid` and friends from sent and received links. |
+| `no_quests` | Questify | Answers `/quests/@me` with an empty list, swallows quest writes, drops quest events. |
+| `presence_tweaks` | GameActivityToggle / CustomIdle | Force online/idle/dnd/invisible; hide Spotify, custom status or watching activities. |
+| `keyword_notify` | KeywordNotify | Desktop notification when an incoming message matches your keywords or regexes, with per-keyword cooldown. |
+| `silent_mentions` | SilentMessageToggle | Rewrites `allowed_mentions` so `@everyone`, roles, users and replies show as text without pinging. |
+| `fake_badges` | BadgeSpoofer | Overrides your own `public_flags` bitmask in READY, USER_UPDATE and `/users/@me`. |
+| `no_embeds` | NoEmbed | Removes embeds from incoming messages and history. |
+| `hide_typing` | TypingTweaks | Drops incoming `TYPING_START` events. |
+
+```sh
+fishcord enable message_logger
+fishcord config set plugins.message_logger.cache_size 10000
+fishcord config set plugins.keyword_notify.keywords '["rust", "phoenix", "release\\s+[0-9]+"]'
+fishcord config set plugins.keyword_notify.use_regex true
+fishcord enable keyword_notify
+fishcord config set plugins.presence_tweaks.status "invisible"
+fishcord enable presence_tweaks
+```
+
+Config changes apply live (re-read every 2 s); presence changes are re-sent to the gateway immediately when the status differs. Message-logger edits appear on new events; gateway plugins take effect on reconnect (Ctrl+R).
+
+## How it works
+
+```
+Phoenix / Electron
+      │  HTTPS_PROXY / --proxy-server
+      ▼
+Fishcord proxy (127.0.0.1:18463)
+      ├─ CONNECT discord.com / gateway.discord.gg  → TLS terminated with local CA
+      │     ├─ REST  → Request hooks → upstream → Response hooks → client
+      │     └─ WS    → gateway decode (JSON/ETF + zlib/zstd) → dispatch hooks
+      │                → outbound hooks → re-encode → client
+      └─ everything else (CDN, media, voice, other sites) → byte tunnel, untouched
+```
+
+Plugins implement `plugins::Plugin`:
+
+- `on_request` — inspect or rewrite an outgoing request body, or answer locally (`Reply::json`, `Reply::no_content`).
+- `on_response` — rewrite a REST JSON response (body or status).
+- `on_dispatch` — rewrite, replace, extend or drop a server → client gateway payload.
+- `on_send` — rewrite what the client sends to the gateway (presence, etc.).
+- `uses_gateway` / `wants_request` / `wants_response` gate which traffic is decoded, so disabled plugins cost nothing.
+
+See [docs/PLUGINS.md](docs/PLUGINS.md) for the plugin guide, settings reference and flag bit values.
+
+## License and attribution
+
+MIT. The proxy architecture, gateway codec and the original seven plugin implementations were ported from [Ashcord](https://github.com/Tjabooo/ashcord) (Copyright (c) 2026 Tjabooo, MIT); Fishcord rebrands, extends the plugin API and adds ten new plugins. Not affiliated with Discord, Vencord, Equicord, Testcord or Ashcord.
