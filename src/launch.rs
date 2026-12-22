@@ -1,11 +1,16 @@
 //! Start a Discord client whose traffic goes through Fishcord.
 //!
-//! Discord Phoenix (the Rust/GPUI rewrite) lives under the Discord config directory as
-//! `phoenix-<version>/Discord` (wrapper) and `phoenix-<version>/bin/discord-phoenix`. It is found
-//! before the legacy Electron launcher. Phoenix's HTTP stack honours `HTTPS_PROXY` / `ALL_PROXY` and
-//! reads `SSL_CERT_FILE`, so the launch sets both: the proxy variables point at Fishcord and
-//! `SSL_CERT_FILE` points at the generated bundle of public roots plus Fishcord's local CA. That
-//! makes Phoenix trust the intercepted connections without a system-wide trust change or root.
+//! Discord Phoenix (the Rust/GPUI rewrite) is found in these places, in order:
+//!   1. `FISHCORD_CLIENT` if set
+//!   2. `~/.local/opt/discord-phoenix/bin/discord-phoenix` (installer/Sunbird layout)
+//!   3. newest `~/.config/discord/phoenix-<version>/bin/discord-phoenix` (or its `Discord` wrapper)
+//!   4. the legacy Electron launcher on PATH / flatpak / OS install
+//!
+//! Phoenix's HTTP stack honours `HTTPS_PROXY` / `ALL_PROXY` and reads `SSL_CERT_FILE`, so the launch
+//! sets both: the proxy variables point at Fishcord and `SSL_CERT_FILE` points at the generated
+//! bundle of public roots plus Fishcord's local CA. On Linux, Fishcord also locates Phoenix's client
+//! access-gate function in the binary and preloads `libfishcord_gate.so` with `FISHCORD_GATE_RVA`,
+//! so the client opens without a gate and without needing any other mod loader.
 
 use crate::config::Paths;
 use anyhow::{Result, bail};
@@ -19,8 +24,25 @@ fn which(name: &str) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
-/// Find the newest installed Discord Phoenix wrapper or binary, if there is one.
+/// Find the Discord Phoenix binary to launch.
 pub fn find_phoenix() -> Option<PathBuf> {
+    if let Some(p) = std::env::var_os("FISHCORD_CLIENT") {
+        let p = PathBuf::from(p);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    if let Some(home) = dirs::home_dir() {
+        for rel in [
+            ".local/opt/discord-phoenix/bin/discord-phoenix",
+            ".local/opt/discord-phoenix/Discord",
+        ] {
+            let p = home.join(rel);
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+    }
     let config = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .or_else(dirs::config_dir)?;
@@ -42,8 +64,7 @@ fn find_phoenix_under(config: &Path) -> Option<PathBuf> {
             }
         }
     }
-    // Phoenix directory names embed the version (`phoenix-2.0.101989`); prefer the newest by
-    // modified time, falling back to the name.
+    // Prefer the newest by modified time, falling back to the version directory name.
     versions.sort_by(|a, b| {
         let ta = std::fs::metadata(a).and_then(|m| m.modified()).ok();
         let tb = std::fs::metadata(b).and_then(|m| m.modified()).ok();
@@ -51,9 +72,9 @@ fn find_phoenix_under(config: &Path) -> Option<PathBuf> {
     });
     for dir in versions {
         for rel in [
-            "Discord",
             "bin/discord-phoenix",
             "bin/discord-phoenix.exe",
+            "Discord",
             "Discord.exe",
         ] {
             let p = dir.join(rel);
@@ -65,17 +86,30 @@ fn find_phoenix_under(config: &Path) -> Option<PathBuf> {
     None
 }
 
+fn is_elf(path: &Path) -> bool {
+    use std::io::Read;
+    let Ok(mut f) = std::fs::File::open(path) else {
+        return false;
+    };
+    let mut magic = [0u8; 4];
+    f.read_exact(&mut magic).is_ok() && &magic == b"\x7fELF"
+}
+
 /// The command for `args` (or the first client found), told to use the proxy at `addr`.
 pub fn command(args: &[String], addr: &str, paths: &Paths) -> Result<Command> {
     let url = format!("http://{addr}");
     let flag = format!("--proxy-server={url}");
+    let mut client: Option<PathBuf> = None;
     let mut cmd = if let Some((prog, rest)) = args.split_first() {
+        client = Some(PathBuf::from(prog));
         let mut c = Command::new(prog);
         c.args(rest).arg(&flag);
         c
     } else if let Some(phoenix) = find_phoenix() {
         let mut c = Command::new(&phoenix);
-        c.arg(&flag);
+        // The file-based secret store works in sessions without a D-Bus keyring (dwm, Xvfb, ...).
+        c.args(["--secrets", "file"]).arg(&flag);
+        client = Some(phoenix);
         c
     } else {
         detect(&flag)?
@@ -104,6 +138,40 @@ pub fn command(args: &[String], addr: &str, paths: &Paths) -> Result<Command> {
     if bundle.is_file() {
         cmd.env("SSL_CERT_FILE", &bundle);
     }
+    #[cfg(target_os = "linux")]
+    if let Some(client) = client.as_deref()
+        && is_elf(client)
+    {
+        match crate::gate::prepare(client, paths) {
+            Ok(gate) => {
+                let mut preload = gate.library.to_string_lossy().into_owned();
+                if let Some(existing) = std::env::var_os("LD_PRELOAD") {
+                    let existing = existing.to_string_lossy();
+                    if !existing.is_empty() {
+                        preload.push(':');
+                        preload.push_str(&existing);
+                    }
+                }
+                cmd.env("LD_PRELOAD", preload);
+                cmd.env("FISHCORD_GATE_RVA", format!("{:x}", gate.rva));
+                cmd.env(
+                    "FISHCORD_GATE_EXE",
+                    std::fs::canonicalize(client).unwrap_or_else(|_| client.to_path_buf()),
+                );
+                tracing::info!(
+                    "access gate: opening at rva {:#x} ({} in {})",
+                    gate.rva,
+                    gate.literal,
+                    client.display()
+                );
+            }
+            Err(e) => {
+                tracing::warn!("access gate: not opened ({e:#}); Phoenix will use its shipped gate")
+            }
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = &client;
     Ok(cmd)
 }
 

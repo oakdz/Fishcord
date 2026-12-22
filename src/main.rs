@@ -75,6 +75,9 @@ enum Cmd {
     Selftest,
     /// Print where config, CA, bundle and logs live.
     Paths,
+    /// Locate Phoenix's client access gate and show how Fishcord will open it.
+    #[cfg(target_os = "linux")]
+    Gate { path: Option<std::path::PathBuf> },
     /// Add Fishcord to the app menu and start the tray at login (or remove that).
     #[cfg(target_os = "linux")]
     Desktop {
@@ -242,6 +245,30 @@ fn main() -> Result<()> {
             Ok(())
         }
         #[cfg(target_os = "linux")]
+        Cmd::Gate { path } => {
+            let client = path
+                .or_else(launch::find_phoenix)
+                .context("no Discord Phoenix found; pass its binary path")?;
+            let loc = fishcord::gate::locate_gate(&client)?;
+            let lib = fishcord::gate::install_library(&paths)?;
+            let mut text = format!(
+                "client  {}\ngate    rva {:#x} ({}; call site {:#x}; bytes {:02x} {:02x} {:02x})\n",
+                client.display(),
+                loc.rva,
+                loc.literal,
+                loc.call_site,
+                loc.original[0],
+                loc.original[1],
+                loc.original[2],
+            );
+            match lib {
+                Some(p) => text.push_str(&format!("shim    {}\n", p.display())),
+                None => text.push_str("shim    libfishcord_gate.so not found beside the binary; run cargo build --release\n"),
+            }
+            write_out(&text);
+            Ok(())
+        }
+        #[cfg(target_os = "linux")]
         Cmd::Desktop { action } => match action {
             DesktopAction::Install { no_autostart } => desktop::install(!no_autostart),
             DesktopAction::Uninstall => desktop::uninstall(),
@@ -374,6 +401,21 @@ fn setup(paths: &Paths) -> Result<()> {
     println!("config: {}", paths.config.display());
     if let Some(p) = launch::find_phoenix() {
         println!("Discord Phoenix: {}", p.display());
+        #[cfg(target_os = "linux")]
+        match fishcord::gate::locate_gate(&p) {
+            Ok(loc) => println!(
+                "access gate: rva {:#x} ({}); Fishcord will open it on launch",
+                loc.rva, loc.literal
+            ),
+            Err(e) => println!("access gate: not located ({e:#})"),
+        }
+    }
+    #[cfg(target_os = "linux")]
+    match fishcord::gate::install_library(paths)? {
+        Some(p) => println!("gate shim: {}", p.display()),
+        None => println!(
+            "gate shim: libfishcord_gate.so not found beside the binary (build the whole workspace: cargo build --release)"
+        ),
     }
     if let Some(v) = vencord::find() {
         let changes = vencord::import(&v, &mut cfg)?;

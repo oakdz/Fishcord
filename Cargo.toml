@@ -1,6 +1,10 @@
+[workspace]
+members = ["gate-lib"]
+default-members = [".", "gate-lib"]
+
 [package]
 name = "fishcord"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 description = "Fishcord: Vencord-style plugins in Rust for Discord's native Rust client (Phoenix), working at the network layer"
 license = "MIT"

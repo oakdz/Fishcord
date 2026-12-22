@@ -9,7 +9,8 @@ Fishcord ports that plugin model to Rust and moves it down a layer: every Discor
 ## Status
 
 - **Proxy core:** HTTPS `CONNECT` interception for Discord API + gateway hosts, local name-constrained CA (only `discord.com`, `discordapp.com`, `discord.gg`), JSON and Erlang ETF gateway codecs, `zlib-stream` and `zstd-stream` compression. All six gateway encoding/compression combinations round-trip against the live Discord gateway in `fishcord selftest`.
-- **Phoenix:** verified against the installed Phoenix `2.0.101989` build. Phoenix reads `HTTPS_PROXY` / `ALL_PROXY` and `SSL_CERT_FILE`; Fishcord's launcher sets all of them and generates a PEM bundle of public roots + the local CA. Phoenix's native stack (rustls-platform-verifier 0.7.1 → rustls-native-certs 0.8.5) trusts the bundle without root. Phoenix's CEF module uses the NSS database, which `fishcord trust` updates with `certutil`. A signed-out Phoenix run through Fishcord reached Discord's API through the proxy (e.g. `/science` was answered by `no_track`); gateway interception with a signed-in Phoenix session is not yet verified on this machine. `fishcord selftest` verifies the gateway bridge directly against `gateway.discord.gg`.
+- **Phoenix:** verified signed-in on the Sunbird-installed Phoenix `2.0.101652` (opt layout); the stock `2.0.101989` build is also supported by the gate locator. Phoenix reads `HTTPS_PROXY` / `ALL_PROXY` and `SSL_CERT_FILE`; Fishcord's launcher sets all of them and generates a PEM bundle of public roots + the local CA. Phoenix's native stack (rustls-platform-verifier 0.7.1 → rustls-native-certs 0.8.5) trusts the bundle without root. Phoenix's CEF module uses the NSS database, which `fishcord trust` updates with `certutil`. A live signed-in run through Fishcord logged `gateway connected (Json, Zstd)` and `signed in: READY`, and `no_track` answered its `/science` calls locally.
+- **Own access gate:** Fishcord locates Phoenix's client-access read function in the binary (`fishcord gate` shows the RVA and literal) and preloads a tiny Rust shim (`libfishcord_gate.so`) that rewrites it in memory to `mov al, 2; ret` before the client draws. Both installed builds are located (`0xff88684` on `2.0.101652`, `0xfdf235e` on `2.0.101989`). No Sunbird loader is needed; nothing on disk is modified; helper child processes are left alone via `FISHCORD_GATE_EXE`.
 - **Plugin API:** 17 plugins (below), mutable REST responses, local API replies, gateway event rewriting/dropping, outbound presence and message rewriting, live config reload, per-plugin typed settings.
 - **Not covered:** UI-only tweaks (custom CSS, extra panels, custom context-menu entries inside GPUI). Those would need per-build binary hooking and are not part of this network-layer port.
 
@@ -22,7 +23,7 @@ cargo build --release
 ./target/release/fishcord setup
 ```
 
-`setup` writes `~/.config/fishcord/config.toml`, creates the local CA under `~/.local/share/fishcord/`, imports plugin choices from Vencord / Testcord / Equicord / Vesktop settings if present, writes `ca-bundle.pem`, and trusts the CA in your NSS database. It also prints the detected Phoenix path.
+`setup` writes `~/.config/fishcord/config.toml`, creates the local CA under `~/.local/share/fishcord/`, imports plugin choices from Vencord / Testcord / Equicord / Vesktop settings if present, writes `ca-bundle.pem`, copies `libfishcord_gate.so` into the data directory, and trusts the CA in your NSS database. It also prints the detected Phoenix path and the located access-gate RVA.
 
 Then quit Discord fully and start it through Fishcord:
 
@@ -30,14 +31,16 @@ Then quit Discord fully and start it through Fishcord:
 ./target/release/fishcord launch
 ```
 
-`launch` finds the newest `~/.config/discord/phoenix-*/Discord` wrapper (falling back to `discord-phoenix`, then the classic Electron launcher) and starts it with:
+`launch` finds Phoenix in this order: `FISHCORD_CLIENT`, `~/.local/opt/discord-phoenix/bin/discord-phoenix` (the installer / Sunbird layout), newest `~/.config/discord/phoenix-*/bin/discord-phoenix`, then the classic Electron launcher. It starts the binary directly with:
 
 - `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY` (and lowercase variants) pointed at `http://127.0.0.1:18463`
 - `NO_PROXY=localhost,127.0.0.1,::1`
 - `SSL_CERT_FILE=<data dir>/ca-bundle.pem`
 - `--proxy-server=<url>` for the embedded CEF views
+- `LD_PRELOAD=<data dir>/libfishcord_gate.so`, `FISHCORD_GATE_RVA=<rva>`, `FISHCORD_GATE_EXE=<client>` so the access gate opens in memory
+- `--secrets file` so the login comes from Phoenix's file secret store when no D-Bus keyring is running
 
-For another client or binary: `fishcord launch -- /path/to/client`.
+`fishcord gate [client]` prints the detected gate RVA, literal, call site and shim path without launching anything. For another client or binary: `fishcord launch -- /path/to/client` (an ELF Phoenix binary still gets the gate shim; scripts and non-Phoenix clients are launched as-is).
 
 ## CLI
 
@@ -54,6 +57,7 @@ fishcord log [-n N]          Show deletions and edits saved by message_logger
 fishcord import-vencord FILE Import choices from Vencord/Testcord/Equicord settings
 fishcord selftest            Live check against real Discord (no login)
 fishcord paths               Show config, CA, bundle, log and detected Phoenix
+fishcord gate [client]       Show the located Phoenix access-gate RVA and shim path
 fishcord service ...         Windows service / systemd user service
 fishcord tray                Tray controller
 fishcord desktop ...         Linux app-menu entry + tray autostart

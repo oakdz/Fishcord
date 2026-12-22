@@ -124,3 +124,13 @@ fishcord selftest     # live proxy test against discord.com + gateway.discord.gg
 ```
 
 `selftest` runs a proxy on a spare port, trusts only Fishcord's CA, fetches `/api/v10/gateway` through it, and round-trips HELLO over every gateway combination: JSON/ETF × zlib-stream/zstd-stream/none.
+
+## Access gate
+
+Phoenix's client access gate is a read function that returns `2` for "no gate" (and `1` for blocked). Fishcord locates it ahead of launch and opens it without touching the binary on disk:
+
+1. `src/gate.rs` parses the ELF64 program headers, finds the gate diagnostic literal (`desktop_access_gate_blocked` or `access gate shown blocked`), finds the RIP-relative load of that literal, and scans around it for a `call` whose return is compared with `2`.
+2. `launch` sets `LD_PRELOAD=<data dir>/libfishcord_gate.so`, `FISHCORD_GATE_RVA=<rva>` and `FISHCORD_GATE_EXE=<client>`.
+3. `libfishcord_gate.so`'s constructor checks `/proc/self/exe` against `FISHCORD_GATE_EXE` (so helper processes are ignored), maps the RVA through the main executable's load bias, makes the page writable and writes `B0 02 C3` (`mov al, 2; ret`).
+
+Run `fishcord gate` to see the located RVA, literal, call site and original bytes. `FISHCORD_GATE_QUIET=1` silences the `[fishcord-gate] access gate open` line; `FISHCORD_GATE_LIB` overrides the shim path. Only Linux x86-64 ELF Phoenix builds are supported; unsupported builds log a warning and launch with their shipped gate.

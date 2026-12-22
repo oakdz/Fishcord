@@ -11,6 +11,8 @@ pub mod config;
 #[cfg(target_os = "linux")]
 pub mod desktop;
 pub mod etf;
+#[cfg(target_os = "linux")]
+pub mod gate;
 pub mod gateway;
 pub mod launch;
 pub mod notify;

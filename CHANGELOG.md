@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.0 — own access gate
+
+- Added Fishcord's own Phoenix access-gate opener: `src/gate.rs` locates the client-access read function in the ELF binary (literal + call/cmp-2 pattern, no disassembler dependency) and `gate-lib` (`libfishcord_gate.so`) patches it in memory to `mov al, 2; ret` from an LD_PRELOAD constructor.
+- Locates both known builds: `2.0.101652` at RVA `0xff88684` (`desktop_access_gate_blocked`) and `2.0.101989` at RVA `0xfdf235e` (`access gate shown blocked`).
+- `launch` now starts Phoenix directly with the gate shim, `--secrets file`, the proxy env and the CA bundle; it no longer needs Sunbird's loader. Helper child processes are skipped via `FISHCORD_GATE_EXE`.
+- New `fishcord gate [client]` diagnostic command; `setup` copies the shim to the data directory and prints the located gate; `paths` and `find_phoenix` detect the `~/.local/opt/discord-phoenix` layout and `FISHCORD_CLIENT`.
+- Verified live: signed-in Phoenix `2.0.101652` through Fishcord with `[fishcord-gate] access gate open`, `gateway connected (Json, Zstd)`, `signed in: READY`, and `no_track` answering `/science`.
+
 ## 0.2.0 — Rust port for Discord Phoenix
 
 - Ported Fishcord (Testcord plugin model) to Rust as a network-layer client mod for Discord Phoenix.
