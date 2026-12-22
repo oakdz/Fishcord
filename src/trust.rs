@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Fishcord contributors 2026. Portions derived from Ashcord (Copyright (c) 2026 Tjabooo, MIT); see THIRD_PARTY_LICENSES.md.
+
 //! Add the local CA to the certificate stores Discord reads (and remove it again).
 
 use crate::ca::CA_NAME;

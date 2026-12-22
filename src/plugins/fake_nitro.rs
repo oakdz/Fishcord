@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Fishcord contributors 2026. Portions derived from Ashcord (Copyright (c) 2026 Tjabooo, MIT); see THIRD_PARTY_LICENSES.md.
+
 //! Use any emoji without Nitro (Vencord: FakeNitro). Emoji you can't send for real are swapped for a
 //! small linked image just before the message leaves, so they show up for everyone.
 

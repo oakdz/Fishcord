@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Fishcord contributors 2026. Portions derived from Ashcord (Copyright (c) 2026 Tjabooo, MIT); see THIRD_PARTY_LICENSES.md.
+
 //! Desktop notifications (D-Bus on Linux, toasts on Windows, Notification Center on macOS).
 
 pub fn desktop(title: &str, body: &str) {

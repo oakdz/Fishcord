@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Fishcord contributors 2026. Portions derived from Ashcord (Copyright (c) 2026 Tjabooo, MIT); see THIRD_PARTY_LICENSES.md.
+
 //! Linux desktop integration: an app-menu entry and login autostart for the tray, and the systemd
 //! user service behind `fishcord service` on Linux (the Windows service lives in `service`).
 

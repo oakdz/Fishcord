@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Fishcord contributors 2026. Portions derived from Ashcord (Copyright (c) 2026 Tjabooo, MIT); see THIRD_PARTY_LICENSES.md.
+
 //! One value type for both gateway encodings (JSON and Erlang ETF), so plugins are written once.
 //!
 //! ETF keeps details JSON doesn't have (atoms vs binaries, 64-bit integers instead of string snowflakes).

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Fishcord contributors 2026. Portions derived from Ashcord (Copyright (c) 2026 Tjabooo, MIT); see THIRD_PARTY_LICENSES.md.
+
 //! Local control API on the proxy port (loopback only): used by the in-client Fishcord settings
 //! page and handy from curl for scripting. Only non-CONNECT requests to `/fishcord/*` reach here.
 //!

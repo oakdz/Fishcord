@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Fishcord contributors 2026. Portions derived from Ashcord (Copyright (c) 2026 Tjabooo, MIT); see THIRD_PARTY_LICENSES.md.
+
 //! Gateway transport: payload encoding (JSON / ETF) and stream compression (zlib-stream / zstd-stream).
 //!
 //! Compression contexts are shared across a whole connection, so once Fishcord changes one message it

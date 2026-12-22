@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Fishcord contributors 2026. Portions derived from Ashcord (Copyright (c) 2026 Tjabooo, MIT); see THIRD_PARTY_LICENSES.md.
+
 //! The local HTTP proxy. Clients send `CONNECT host:443`; Discord's API and gateway hosts are opened up
 //! with a certificate from the local CA, everything else (CDN, media, voice, other sites) is tunnelled
 //! through byte for byte.

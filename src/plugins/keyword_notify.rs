@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Fishcord contributors 2026. Portions derived from Ashcord (Copyright (c) 2026 Tjabooo, MIT); see THIRD_PARTY_LICENSES.md.
+
 //! Desktop notifications when a message contains one of your keywords (Vencord: KeywordNotify).
 //!
 //! The proxy sees every incoming `MESSAGE_CREATE` before the client does, so it can watch for words

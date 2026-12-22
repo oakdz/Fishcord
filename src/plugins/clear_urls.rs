@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Fishcord contributors 2026. Portions derived from Ashcord (Copyright (c) 2026 Tjabooo, MIT); see THIRD_PARTY_LICENSES.md.
+
 //! Strip tracking parameters from links in messages (Vencord: ClearURLs).
 //!
 //! Works on both sides: links you send or edit are cleaned before they leave, and links you receive

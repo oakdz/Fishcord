@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Fishcord contributors 2026. Portions derived from Ashcord (Copyright (c) 2026 Tjabooo, MIT); see THIRD_PARTY_LICENSES.md.
+
 //! Hide the game you're playing from your status (Vencord: GameActivityToggle).
 //! `fishcord toggle game_activity_toggle` flips it live; Fishcord re-sends your status right away.
 

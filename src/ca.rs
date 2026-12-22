@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Fishcord contributors 2026. Portions derived from Ashcord (Copyright (c) 2026 Tjabooo, MIT); see THIRD_PARTY_LICENSES.md.
+
 //! The local certificate authority. Every install makes its own, and it may only sign certificates for
 //! Discord's domains (an X.509 name constraint), so trusting it can't expose any other site.
 

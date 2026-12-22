@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Fishcord contributors 2026. Portions derived from Ashcord (Copyright (c) 2026 Tjabooo, MIT); see THIRD_PARTY_LICENSES.md.
+
 //! Fishcord: Vencord-style plugins in Rust for Discord's native client (Phoenix) and today's client.
 //!
 //! Fishcord works where every Discord client has to talk to Discord: the network. It runs as a small

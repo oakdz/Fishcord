@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Fishcord contributors 2026. Portions derived from Ashcord (Copyright (c) 2026 Tjabooo, MIT); see THIRD_PARTY_LICENSES.md.
+
 //! Send mentions that don't ping anyone (Vencord: SilentMessageToggle, in part).
 //!
 //! Discord decides who gets pinged from `allowed_mentions`, not from the text. Rewriting that object

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Fishcord contributors 2026. Portions derived from Ashcord (Copyright (c) 2026 Tjabooo, MIT); see THIRD_PARTY_LICENSES.md.
+
 //! `fishcord tray` on Linux: a tray icon (StatusNotifierItem, the freedesktop/KDE tray protocol) so
 //! the proxy runs without a terminal. If the systemd user service is installed the tray controls it;
 //! otherwise the tray runs the proxy itself. The Windows tray is in `tray`.

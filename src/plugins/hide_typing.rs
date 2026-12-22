@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Fishcord contributors 2026. Portions derived from Ashcord (Copyright (c) 2026 Tjabooo, MIT); see THIRD_PARTY_LICENSES.md.
+
 //! Don't see other people's typing indicators (Vencord: TypingTweaks "no typing" / HideTyping).
 //!
 //! The gateway sends a `TYPING_START` event for every keystroke burst. Dropping it keeps the typing

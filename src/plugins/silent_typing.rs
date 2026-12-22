@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Fishcord contributors 2026. Portions derived from Ashcord (Copyright (c) 2026 Tjabooo, MIT); see THIRD_PARTY_LICENSES.md.
+
 //! Don't tell others you're typing (Vencord: SilentTyping).
 
 use super::{Cx, Info, Plugin, Reply, Request};

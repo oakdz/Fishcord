@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Fishcord contributors 2026. Portions derived from Ashcord (Copyright (c) 2026 Tjabooo, MIT); see THIRD_PARTY_LICENSES.md.
+
 //! Plugins. Each one hooks REST calls (requests and responses) and/or gateway traffic (server events
 //! and what the client sends), through the same [`Val`] type whatever the encoding.
 //!

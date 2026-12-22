@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Fishcord contributors 2026. Portions derived from Ashcord (Copyright (c) 2026 Tjabooo, MIT); see THIRD_PARTY_LICENSES.md.
+
 //! Load images and attachments at their original quality (Vencord: FixImagesQuality).
 //!
 //! Discord hands clients resized, re-encoded `media.discordapp.net` proxy links next to the original

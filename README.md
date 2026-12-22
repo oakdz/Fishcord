@@ -129,4 +129,13 @@ See [docs/PLUGINS.md](docs/PLUGINS.md) for the plugin guide, settings reference 
 
 ## License and attribution
 
-MIT. The proxy architecture, gateway codec and the original seven plugin implementations were ported from [Ashcord](https://github.com/Tjabooo/ashcord) (Copyright (c) 2026 Tjabooo, MIT); Fishcord rebrands, extends the plugin API and adds ten new plugins. Not affiliated with Discord, Vencord, Equicord, Testcord or Ashcord.
+Fishcord is free software: you can redistribute it and/or modify it under the terms of the GNU
+General Public License as published by the Free Software Foundation, version 3 of the License
+(GPL-3.0-only). See [LICENSE](LICENSE).
+
+The network proxy architecture, gateway codec and the original seven plugin implementations were
+ported from [Ashcord](https://github.com/Tjabooo/ashcord) (Copyright (c) 2026 Tjabooo, MIT); those
+portions remain available under MIT and are included here under GPL-3.0-only. See
+[THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md). Fishcord's additions — additional plugins,
+extended plugin API, own access gate, in-client Fishcord UI and local control API — are
+GPL-3.0-only. Not affiliated with Discord, Vencord, Equicord, Testcord or Ashcord.

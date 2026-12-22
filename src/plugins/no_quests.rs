@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Fishcord contributors 2026. Portions derived from Ashcord (Copyright (c) 2026 Tjabooo, MIT); see THIRD_PARTY_LICENSES.md.
+
 //! Hide Discord Quests and their upsells (Vencord: Questify / Testcord NoQuests).
 //!
 //! Quests are delivered through a handful of REST routes and gateway events. Answering the list

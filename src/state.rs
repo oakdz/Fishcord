@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Fishcord contributors 2026. Portions derived from Ashcord (Copyright (c) 2026 Tjabooo, MIT); see THIRD_PARTY_LICENSES.md.
+
 //! What Fishcord knows about the signed-in account, learned from the gateway: your user, your servers
 //! and their emoji, which channel belongs to which server, and names for notifications.
 

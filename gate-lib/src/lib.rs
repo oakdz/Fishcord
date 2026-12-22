@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Fishcord contributors 2026. Portions derived from Ashcord (Copyright (c) 2026 Tjabooo, MIT); see THIRD_PARTY_LICENSES.md.
+
 //! Fishcord's own access-gate opener, loaded into Discord Phoenix with `LD_PRELOAD`.
 //!
 //! Phoenix checks a client access gate ("This app isn't available for your account") from a read

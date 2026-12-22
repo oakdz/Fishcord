@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Fishcord contributors 2026. Portions derived from Ashcord (Copyright (c) 2026 Tjabooo, MIT); see THIRD_PARTY_LICENSES.md.
+
 //! `fishcord selftest`: run the proxy on a spare port and talk to the real Discord through it, without
 //! logging in. Checks that interception works, that the CA chain is accepted, and that every gateway
 //! encoding and compression survives a decode → re-encode round trip.

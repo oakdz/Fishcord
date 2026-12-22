@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Fishcord contributors 2026. Portions derived from Ashcord (Copyright (c) 2026 Tjabooo, MIT); see THIRD_PARTY_LICENSES.md.
+
 //! Keep deleted messages on screen and show what edited messages used to say (Vencord: MessageLogger).
 //!
 //! Fishcord remembers recent messages. When Discord says one was deleted, the client gets an edit

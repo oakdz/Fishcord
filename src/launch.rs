@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Fishcord contributors 2026. Portions derived from Ashcord (Copyright (c) 2026 Tjabooo, MIT); see THIRD_PARTY_LICENSES.md.
+
 //! Start a Discord client whose traffic goes through Fishcord.
 //!
 //! Discord Phoenix (the Rust/GPUI rewrite) is found in these places, in order:
