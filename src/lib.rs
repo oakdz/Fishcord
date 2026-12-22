@@ -23,6 +23,7 @@ pub mod notify;
 pub mod plugins;
 pub mod proxy;
 pub mod rest;
+pub mod runner;
 pub mod selftest;
 pub mod service;
 pub mod state;

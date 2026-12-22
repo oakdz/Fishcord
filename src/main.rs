@@ -11,10 +11,8 @@ use fishcord::config::{Config, Paths};
 #[cfg(target_os = "linux")]
 use fishcord::desktop;
 use fishcord::service::ServiceCmd;
-use fishcord::{ca, launch, plugins, proxy, selftest, service, tray, trust, vencord};
+use fishcord::{ca, launch, plugins, selftest, service, tray, trust, vencord};
 use std::fs::OpenOptions;
-use std::time::{Duration, Instant};
-use tokio::sync::oneshot;
 
 #[derive(Parser)]
 #[command(
@@ -40,6 +38,12 @@ enum Cmd {
     },
     /// Run the proxy and start Discord Phoenix (or another client) through it. Optional: the client command.
     Launch {
+        /// Launch the stock / normal Phoenix install (~/.config/discord/phoenix-*)
+        #[arg(long, conflicts_with = "plugin")]
+        normal: bool,
+        /// Launch the plugin-enabled Phoenix install (~/.local/opt/discord-phoenix)
+        #[arg(long)]
+        plugin: bool,
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         command: Vec<String>,
     },
@@ -169,16 +173,34 @@ fn main() -> Result<()> {
     } else {
         Cmd::Run
     }) {
-        Cmd::Run => tokio::runtime::Runtime::new()?.block_on(run(paths, None, None, None)),
-        Cmd::Tray { .. } => tray::run(paths, None),
-        Cmd::Launch { command } => {
+        Cmd::Run => {
+            tokio::runtime::Runtime::new()?.block_on(fishcord::runner::run(paths, None, None, None))
+        }
+        Cmd::Tray { .. } => tray::run(paths, None, launch::Client::Auto),
+        Cmd::Launch {
+            normal,
+            plugin,
+            command,
+        } => {
+            let kind = if normal {
+                launch::Client::Normal
+            } else if plugin {
+                launch::Client::Plugin
+            } else {
+                launch::Client::Auto
+            };
             #[cfg(windows)]
             {
-                tray::run(paths, Some(command))
+                tray::run(paths, Some(command), kind)
             }
             #[cfg(not(windows))]
             {
-                tokio::runtime::Runtime::new()?.block_on(run(paths, Some(command), None, None))
+                tokio::runtime::Runtime::new()?.block_on(fishcord::runner::run(
+                    paths,
+                    Some((command, kind)),
+                    None,
+                    None,
+                ))
             }
         }
         Cmd::Service { command } => service::handle(command, &paths),
@@ -233,17 +255,18 @@ fn main() -> Result<()> {
         Cmd::Log { n } => show_log(&paths, n),
         Cmd::Selftest => tokio::runtime::Runtime::new()?.block_on(selftest::run(paths)),
         Cmd::Paths => {
-            let phoenix = match launch::find_phoenix() {
+            let show = |kind| match launch::find_phoenix_for(kind) {
                 Some(p) => p.display().to_string(),
                 None => "not found".into(),
             };
             write_out(&format!(
-                "config  {}\nCA      {}\nbundle  {}\nlog     {}\nphoenix {}\n",
+                "config        {}\nCA            {}\nbundle        {}\nlog           {}\nphoenix       {}\nplugin-phoenix {}\n",
                 paths.config.display(),
                 paths.data.join("ca.pem").display(),
                 paths.ca_bundle().display(),
                 paths.message_log().display(),
-                phoenix
+                show(launch::Client::Normal),
+                show(launch::Client::Plugin)
             ));
             Ok(())
         }
@@ -328,75 +351,6 @@ fn attach_console() -> Result<()> {
         return Ok(());
     }
     Err(std::io::Error::last_os_error()).context("attaching to a console")
-}
-
-async fn run(
-    paths: Paths,
-    launch_args: Option<Vec<String>>,
-    shutdown: Option<oneshot::Receiver<()>>,
-    started: Option<std::sync::mpsc::Sender<String>>,
-) -> Result<()> {
-    let cfg = Config::load_or_init(&paths.config)?;
-    let listen = cfg.listen.clone();
-    let app = fishcord::app::App::new(paths.clone(), cfg, false)?;
-    app.spawn_reloader();
-    let listener = proxy::bind(&listen)
-        .await
-        .with_context(|| format!("listening on {listen}"))?;
-    if let Some(started) = started {
-        let _ = started.send(format!("Running on {listen}"));
-    }
-    tracing::info!("Fishcord listening on {listen} (plugins: {})", {
-        let cfg = app.cfg();
-        app.plugins
-            .iter()
-            .filter(|p| p.enabled(&cfg))
-            .map(|p| p.info().id)
-            .collect::<Vec<_>>()
-            .join(", ")
-    });
-    let server = tokio::spawn(proxy::serve(app.clone(), listener));
-
-    let shutdown = wait_for_shutdown(shutdown);
-    tokio::pin!(shutdown);
-    if let Some(args) = launch_args {
-        let cmd = launch::command(&args, &listen, &paths)?;
-        tracing::info!("starting {:?}", cmd.get_program());
-        let started = Instant::now();
-        let mut child = tokio::process::Command::from(cmd)
-            .spawn()
-            .context("starting Discord")?;
-        tokio::select! {
-            status = child.wait() => {
-                let status = status?;
-                // Launchers (Update.exe, flatpak) hand off and exit at once: keep serving then.
-                if started.elapsed() < Duration::from_secs(15) {
-                    tracing::info!("launcher exited ({status}); still serving");
-                    shutdown.await;
-                } else {
-                    tracing::info!("Discord exited ({status})");
-                }
-            }
-            _ = &mut shutdown => {}
-        }
-        return Ok(());
-    }
-    tokio::select! {
-        r = server => {
-            r??;
-            anyhow::bail!("proxy server stopped unexpectedly");
-        },
-        _ = &mut shutdown => {}
-    }
-    Ok(())
-}
-
-async fn wait_for_shutdown(shutdown: Option<oneshot::Receiver<()>>) {
-    if let Some(shutdown) = shutdown {
-        let _ = shutdown.await;
-    } else {
-        let _ = tokio::signal::ctrl_c().await;
-    }
 }
 
 fn setup(paths: &Paths) -> Result<()> {

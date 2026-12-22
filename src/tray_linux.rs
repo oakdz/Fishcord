@@ -77,13 +77,14 @@ impl AshTray {
     }
 
     fn launch_discord(&self) {
-        let r = launch::command(&[], &self.listen, &self.paths).and_then(|cmd| {
-            let mut cmd = cmd;
-            cmd.stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null());
-            cmd.spawn().context("starting Discord")
-        });
+        let r =
+            launch::command(&[], &self.listen, &self.paths, launch::Client::Auto).and_then(|cmd| {
+                let mut cmd = cmd;
+                cmd.stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null());
+                cmd.spawn().context("starting Discord")
+            });
         match r {
             Ok(mut child) => {
                 tracing::info!("started Discord (pid {})", child.id());

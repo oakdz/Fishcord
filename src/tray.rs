@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Fishcord contributors 2026. Portions derived from Ashcord (Copyright (c) 2026 Tjabooo, MIT); see THIRD_PARTY_LICENSES.md.
 
+#[cfg(any(windows, target_os = "linux"))]
+use anyhow::Context;
+use anyhow::Result;
 #[cfg(not(any(windows, target_os = "linux")))]
 use anyhow::bail;
-use anyhow::{Context, Result};
 
 #[cfg(windows)]
 mod windows {
@@ -26,13 +28,17 @@ mod windows {
         window::WindowId,
     };
 
-    pub fn run(paths: crate::config::Paths, launch: Option<Vec<String>>) -> Result<()> {
+    pub fn run(
+        paths: crate::config::Paths,
+        launch: Option<Vec<String>>,
+        kind: crate::launch::Client,
+    ) -> Result<()> {
         let service_controller = crate::service::is_installed()?;
         let initial_status = if service_controller {
             match crate::service::start_service() {
                 Ok(()) => {
                     if let Some(args) = launch.as_ref()
-                        && let Err(error) = launch_discord(&paths, args)
+                        && let Err(error) = launch_discord(&paths, args, kind)
                     {
                         tracing::error!("starting Discord: {error:#}");
                         format!("Discord launch failed: {error:#}")
@@ -48,12 +54,16 @@ mod windows {
         } else {
             "Starting Fishcord...".into()
         };
-        run_tray(paths, launch, service_controller, initial_status)
+        run_tray(paths, launch, kind, service_controller, initial_status)
     }
 
-    fn launch_discord(paths: &crate::config::Paths, args: &[String]) -> Result<()> {
+    fn launch_discord(
+        paths: &crate::config::Paths,
+        args: &[String],
+        kind: crate::launch::Client,
+    ) -> Result<()> {
         let config = crate::config::Config::load_or_init(&paths.config)?;
-        let mut command = crate::launch::command(args, &config.listen, paths)?;
+        let mut command = crate::launch::command(args, &config.listen, paths, kind)?;
         command.spawn().context("starting Discord")?;
         Ok(())
     }
@@ -61,6 +71,7 @@ mod windows {
     fn run_tray(
         paths: crate::config::Paths,
         launch: Option<Vec<String>>,
+        kind: crate::launch::Client,
         service_controller: bool,
         initial_status: String,
     ) -> Result<()> {
@@ -102,9 +113,9 @@ mod windows {
                         let result = tokio::runtime::Runtime::new()
                             .context("creating Tokio runtime")
                             .and_then(|runtime| {
-                                runtime.block_on(crate::run(
+                                runtime.block_on(crate::runner::run(
                                     paths,
-                                    launch,
+                                    launch.map(|args| (args, kind)),
                                     Some(shutdown_rx),
                                     Some(status_tx.clone()),
                                 ))
@@ -307,19 +318,31 @@ mod windows {
 }
 
 #[cfg(windows)]
-pub fn run(paths: crate::config::Paths, launch: Option<Vec<String>>) -> Result<()> {
-    windows::run(paths, launch)
+pub fn run(
+    paths: crate::config::Paths,
+    launch: Option<Vec<String>>,
+    kind: crate::launch::Client,
+) -> Result<()> {
+    windows::run(paths, launch, kind)
 }
 
 /// Linux: a StatusNotifierItem tray icon (see `tray_linux`). `launch` is only passed on Windows.
 #[cfg(target_os = "linux")]
-pub fn run(paths: crate::config::Paths, _launch: Option<Vec<String>>) -> Result<()> {
+pub fn run(
+    paths: crate::config::Paths,
+    _launch: Option<Vec<String>>,
+    _kind: crate::launch::Client,
+) -> Result<()> {
     tokio::runtime::Runtime::new()
         .context("starting the async runtime")?
         .block_on(crate::tray_linux::run(paths))
 }
 
 #[cfg(not(any(windows, target_os = "linux")))]
-pub fn run(_paths: crate::config::Paths, _launch: Option<Vec<String>>) -> Result<()> {
+pub fn run(
+    _paths: crate::config::Paths,
+    _launch: Option<Vec<String>>,
+    _kind: crate::launch::Client,
+) -> Result<()> {
     bail!("the system tray mode is currently available only on Windows and Linux")
 }

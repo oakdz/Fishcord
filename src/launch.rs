@@ -20,6 +20,17 @@ use anyhow::{Result, bail};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+/// Which Phoenix install to launch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Client {
+    /// Prefer the plugin-enabled install, then the stock Phoenix install.
+    Auto,
+    /// Stock / normal Phoenix (`~/.config/discord/phoenix-*`, or `discord-phoenix` on PATH).
+    Normal,
+    /// Plugin-enabled Phoenix install (`~/.local/opt/discord-phoenix`, e.g. the installer layout).
+    Plugin,
+}
+
 fn which(name: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
     std::env::split_paths(&path)
@@ -27,15 +38,17 @@ fn which(name: &str) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
-/// Find the Discord Phoenix binary to launch.
-pub fn find_phoenix() -> Option<PathBuf> {
+/// Find the Discord Phoenix binary to launch for the requested client kind.
+pub fn find_phoenix_for(kind: Client) -> Option<PathBuf> {
     if let Some(p) = std::env::var_os("FISHCORD_CLIENT") {
         let p = PathBuf::from(p);
         if p.is_file() {
             return Some(p);
         }
     }
-    if let Some(home) = dirs::home_dir() {
+    if matches!(kind, Client::Auto | Client::Plugin)
+        && let Some(home) = dirs::home_dir()
+    {
         for rel in [
             ".local/opt/discord-phoenix/bin/discord-phoenix",
             ".local/opt/discord-phoenix/Discord",
@@ -45,11 +58,27 @@ pub fn find_phoenix() -> Option<PathBuf> {
                 return Some(p);
             }
         }
+        if kind == Client::Plugin {
+            return None;
+        }
     }
-    let config = std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .or_else(dirs::config_dir)?;
-    find_phoenix_under(&config)
+    if matches!(kind, Client::Normal | Client::Auto) {
+        if let Some(p) = which("discord-phoenix") {
+            return Some(p);
+        }
+        let config = std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .or_else(dirs::config_dir);
+        if let Some(p) = config.and_then(|c| find_phoenix_under(&c)) {
+            return Some(p);
+        }
+    }
+    None
+}
+
+/// Auto-detect the Phoenix binary to launch.
+pub fn find_phoenix() -> Option<PathBuf> {
+    find_phoenix_for(Client::Auto)
 }
 
 fn find_phoenix_under(config: &Path) -> Option<PathBuf> {
@@ -89,6 +118,7 @@ fn find_phoenix_under(config: &Path) -> Option<PathBuf> {
     None
 }
 
+#[cfg(target_os = "linux")]
 fn is_elf(path: &Path) -> bool {
     use std::io::Read;
     let Ok(mut f) = std::fs::File::open(path) else {
@@ -98,8 +128,8 @@ fn is_elf(path: &Path) -> bool {
     f.read_exact(&mut magic).is_ok() && &magic == b"\x7fELF"
 }
 
-/// The command for `args` (or the first client found), told to use the proxy at `addr`.
-pub fn command(args: &[String], addr: &str, paths: &Paths) -> Result<Command> {
+/// The command for `args` (or the first client of `kind` found), told to use the proxy at `addr`.
+pub fn command(args: &[String], addr: &str, paths: &Paths, kind: Client) -> Result<Command> {
     let url = format!("http://{addr}");
     let flag = format!("--proxy-server={url}");
     let mut client: Option<PathBuf> = None;
@@ -108,12 +138,24 @@ pub fn command(args: &[String], addr: &str, paths: &Paths) -> Result<Command> {
         let mut c = Command::new(prog);
         c.args(rest).arg(&flag);
         c
-    } else if let Some(phoenix) = find_phoenix() {
+    } else if let Some(phoenix) = find_phoenix_for(kind) {
         let mut c = Command::new(&phoenix);
-        // The file-based secret store works in sessions without a D-Bus keyring (dwm, Xvfb, ...).
-        c.args(["--secrets", "file"]).arg(&flag);
+        // The plugin-enabled install keeps its login in a file; pass it so it works in sessions
+        // without a D-Bus keyring (dwm, Xvfb, ...). Stock Phoenix uses its own default store.
+        let plugin_layout = phoenix.to_string_lossy().contains("discord-phoenix/bin/")
+            || phoenix
+                .to_string_lossy()
+                .contains(".local/opt/discord-phoenix");
+        if plugin_layout || kind == Client::Plugin {
+            c.args(["--secrets", "file"]);
+        }
+        c.arg(&flag);
         client = Some(phoenix);
         c
+    } else if kind == Client::Plugin {
+        bail!(
+            "no plugin-enabled Phoenix found at ~/.local/opt/discord-phoenix/bin/discord-phoenix (set FISHCORD_CLIENT to override)"
+        );
     } else {
         detect(&flag)?
     };
@@ -270,7 +312,13 @@ mod tests {
         let ca = crate::ca::Authority::load_or_create(&paths.data).unwrap();
         // On systems with a known root bundle this returns true; either way launch may set the file.
         let _ = ca.write_bundle(&paths.ca_bundle());
-        let cmd = command(&["/bin/true".into()], "127.0.0.1:18463", &paths).unwrap();
+        let cmd = command(
+            &["/bin/true".into()],
+            "127.0.0.1:18463",
+            &paths,
+            Client::Auto,
+        )
+        .unwrap();
         let envs: Vec<_> = cmd
             .get_envs()
             .map(|(k, v)| {

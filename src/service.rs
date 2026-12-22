@@ -762,7 +762,7 @@ try {
                 let result = tokio::runtime::Runtime::new()
                     .context("creating Tokio runtime")
                     .and_then(|runtime| {
-                        runtime.block_on(crate::run(
+                        runtime.block_on(crate::runner::run(
                             paths,
                             None,
                             Some(worker_shutdown),

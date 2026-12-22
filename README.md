@@ -18,6 +18,26 @@ Fishcord ports that plugin model to Rust and moves it down a layer: every Discor
 
 ## Install
 
+### Prebuilt releases
+
+Every [release](https://github.com/oakdz/Fishcord/releases) ships two flavours per platform:
+
+| Platform | Archives |
+| --- | --- |
+| Linux x86_64 (glibc 2.17+) | `fishcord-normal-phoenix-linux-x86_64.tar.gz`, `fishcord-plugin-phoenix-linux-x86_64.tar.gz` |
+| Windows x86_64 | `fishcord-normal-phoenix-windows-x86_64.zip`, `fishcord-plugin-phoenix-windows-x86_64.zip` |
+| FreeBSD x86_64 | `fishcord-normal-phoenix-freebsd-x86_64.tar.gz`, `fishcord-plugin-phoenix-freebsd-x86_64.tar.gz` |
+| NetBSD x86_64 | `fishcord-normal-phoenix-netbsd-x86_64.tar.gz`, `fishcord-plugin-phoenix-netbsd-x86_64.tar.gz` |
+
+Each archive contains `fishcord-normal-phoenix` / `fishcord-plugin-phoenix` launchers (`.cmd` on Windows):
+
+- **normal-phoenix** runs the stock Phoenix install (`fishcord launch --normal`: `FISHCORD_CLIENT`, `discord-phoenix` on PATH, or `~/.config/discord/phoenix-*`).
+- **plugin-phoenix** runs the plugin-enabled Phoenix install (`fishcord launch --plugin`: `FISHCORD_CLIENT` or `~/.local/opt/discord-phoenix`), passing `--secrets file`.
+
+Unpack, run `./fishcord setup` once, then start `./fishcord-normal-phoenix` or `./fishcord-plugin-phoenix`. On Linux x86_64 the archive includes `libfishcord_gate.so` for the access gate and in-client Fishcord UI (supported Phoenix builds); Windows, FreeBSD and NetBSD builds provide the proxy and all 17 plugins. Linux needs `certutil` (`nss` / `libnss3-tools` / `nss-tools`) for `setup`.
+
+### From source
+
 Requirements: Rust (edition 2024, 1.85+), and on Linux `certutil` (Arch: `nss`, Debian/Ubuntu: `libnss3-tools`, Fedora: `nss-tools`).
 
 ```sh
@@ -48,7 +68,8 @@ Then quit Discord fully and start it through Fishcord:
 
 ```
 fishcord run                 Run the proxy in the foreground
-fishcord launch [-- cmd...]  Run the proxy and launch Phoenix through it
+fishcord launch [--normal|--plugin] [-- cmd...]
+                             Run the proxy and launch Phoenix (stock or plugin-enabled install)
 fishcord setup               First-time setup (config, CA, bundle, trust, import)
 fishcord trust | untrust     Add / remove the local CA from the NSS store
 fishcord plugins             List plugins, states, tags and upstream names

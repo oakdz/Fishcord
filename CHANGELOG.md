@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.0 — cross-platform releases, normal and plugin Phoenix launchers
+
+- Added `fishcord launch --normal` (stock Phoenix: `FISHCORD_CLIENT`, `discord-phoenix` on PATH, `~/.config/discord/phoenix-*`) and `--plugin` (plugin-enabled Phoenix: `~/.local/opt/discord-phoenix`, `--secrets file`). `Auto` keeps preferring the plugin install, then normal.
+- Added a release pipeline (`scripts/build-release.sh` + `.github/workflows/release.yml`) building Linux x86_64 (glibc 2.17), Windows x86_64, FreeBSD x86_64 and NetBSD x86_64 binaries with Zig/cargo-zigbuild.
+- Each platform publishes two archives: `fishcord-normal-phoenix-*` (wrapper runs `launch --normal`) and `fishcord-plugin-phoenix-*` (wrapper runs `launch --plugin`), plus `SHA256SUMS.txt`.
+- Moved the proxy/launcher runtime into `src/runner.rs` so Windows service/tray builds compile; fixed Windows cross-compilation.
+- Linux archives include `libfishcord_gate.so` (own access gate + in-client Fishcord UI on Phoenix 2.0.101652); Windows/FreeBSD/NetBSD archives ship the proxy and all 17 plugins.
+
 ## 0.4.1 — gateway plugins apply live
 
 - The gateway is now always decoded/bridged (instead of only when a gateway plugin was enabled at connect time). This keeps the proxy's account picture (user id, emoji, channels, Nitro tier) current and lets `message_logger`, `fake_nitro`, `fake_badges`, `original_images`, `clear_urls`, `silent_read`, `no_quests`, `presence_tweaks`, `keyword_notify`, `no_embeds` and `hide_typing` be toggled in Fishcord UI and take effect on the next gateway event without reconnecting.
