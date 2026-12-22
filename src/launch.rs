@@ -128,6 +128,44 @@ fn is_elf(path: &Path) -> bool {
     f.read_exact(&mut magic).is_ok() && &magic == b"\x7fELF"
 }
 
+/// Put a small `xdg-open` wrapper first on the client's PATH. Phoenix handles links through
+/// `xdg-open`, and processes it spawns inherit our proxy environment (HTTP(S)_PROXY, SSL_CERT_FILE,
+/// LD_PRELOAD). The wrapper strips those before handing off to the real opener, so a browser or
+/// other app opened from Phoenix reaches discord.com (and everything else) normally instead of
+/// being pointed at Fishcord's localhost proxy.
+#[cfg(unix)]
+fn isolate_link_opener(cmd: &mut Command, paths: &Paths) {
+    let wrapper = paths.data.join("bin").join("xdg-open");
+    let mut real = which("xdg-open").unwrap_or_else(|| PathBuf::from("/usr/bin/xdg-open"));
+    if real == wrapper || !real.is_file() {
+        let fallback = PathBuf::from("/usr/bin/xdg-open");
+        if !fallback.is_file() {
+            return;
+        }
+        real = fallback;
+    }
+    let Some(dir) = wrapper.parent() else { return };
+    if std::fs::create_dir_all(dir).is_err() {
+        return;
+    }
+    let quoted = real.to_string_lossy().replace('\'', "'\\''");
+    let script = format!(
+        "#!/bin/sh\nunset HTTP_PROXY HTTPS_PROXY ALL_PROXY NO_PROXY http_proxy https_proxy all_proxy no_proxy\nunset SSL_CERT_FILE SSL_CERT_DIR LD_PRELOAD FISHCORD_GATE_RVA FISHCORD_GATE_EXE FISHCORD_GATE_QUIET FISHCORD_GATE_LIB FISHCORD_UI\nexec '{quoted}' \"$@\"\n"
+    );
+    if std::fs::write(&wrapper, script).is_err() {
+        return;
+    }
+    use std::os::unix::fs::PermissionsExt;
+    let _ = std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755));
+    let old = std::env::var_os("PATH").unwrap_or_default();
+    let mut new = dir.as_os_str().to_owned();
+    if !old.is_empty() {
+        new.push(":");
+        new.push(old);
+    }
+    cmd.env("PATH", new);
+}
+
 /// The command for `args` (or the first client of `kind` found), told to use the proxy at `addr`.
 pub fn command(args: &[String], addr: &str, paths: &Paths, kind: Client) -> Result<Command> {
     let url = format!("http://{addr}");
@@ -183,6 +221,8 @@ pub fn command(args: &[String], addr: &str, paths: &Paths, kind: Client) -> Resu
     if bundle.is_file() {
         cmd.env("SSL_CERT_FILE", &bundle);
     }
+    #[cfg(unix)]
+    isolate_link_opener(&mut cmd, paths);
     #[cfg(target_os = "linux")]
     if let Some(client) = client.as_deref()
         && is_elf(client)

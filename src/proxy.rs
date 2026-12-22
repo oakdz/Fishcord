@@ -8,8 +8,11 @@
 use crate::app::App;
 use crate::gateway;
 use crate::rest::{self, Body, Upstream, empty, full};
-use anyhow::Result;
+use anyhow::{Context, Result};
+use bytes::Bytes;
+use http_body_util::{BodyExt, Full};
 use hyper::body::Incoming;
+use hyper::header;
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper::{Method, Request, Response, StatusCode};
@@ -54,8 +57,22 @@ async fn front(
         if req.uri().path().starts_with("/fishcord/") {
             return Ok(crate::admin::handle(app, req).await);
         }
+        // Plain HTTP proxy request (absolute URI like `http://discord.com/...`). Forward it over
+        // HTTP/1.1 to the origin instead of rejecting it: apps launched by Phoenix inherit
+        // HTTP_PROXY and expect ordinary HTTP proxying to work.
+        if req.uri().scheme_str() == Some("http") {
+            return Ok(match forward_http(req).await {
+                Ok(r) => r,
+                Err(e) => {
+                    tracing::debug!("http forward failed: {e:#}");
+                    let mut r = Response::new(full("Fishcord could not reach the site\n"));
+                    *r.status_mut() = StatusCode::BAD_GATEWAY;
+                    r
+                }
+            });
+        }
         let mut r = Response::new(full(
-            "Fishcord is an HTTPS proxy: use it as the client's proxy (CONNECT).\n",
+            "Fishcord is an HTTP/HTTPS proxy: use it as the client's proxy (CONNECT for HTTPS).\n",
         ));
         *r.status_mut() = StatusCode::METHOD_NOT_ALLOWED;
         return Ok(r);
@@ -84,6 +101,71 @@ async fn front(
         }
     });
     Ok(Response::new(empty()))
+}
+
+async fn forward_http(req: Request<Incoming>) -> Result<Response<Body>> {
+    const MAX_BODY: usize = 64 * 1024 * 1024;
+    let uri = req.uri().clone();
+    let host = uri
+        .host()
+        .context("HTTP proxy request without a host")?
+        .to_string();
+    let port = uri.port_u16().unwrap_or(80);
+    let path = uri
+        .path_and_query()
+        .map(|p| p.as_str().to_string())
+        .unwrap_or_else(|| "/".into());
+    let (parts, body) = req.into_parts();
+    let bytes = body.collect().await?.to_bytes();
+    if bytes.len() > MAX_BODY {
+        let mut r = Response::new(full("Request body too large for the HTTP proxy\n"));
+        *r.status_mut() = StatusCode::PAYLOAD_TOO_LARGE;
+        return Ok(r);
+    }
+    let mut headers = parts.headers;
+    for name in [
+        "proxy-connection",
+        "proxy-authenticate",
+        "proxy-authorization",
+        "connection",
+        "keep-alive",
+        "te",
+        "trailer",
+        "transfer-encoding",
+        "upgrade",
+        header::CONTENT_LENGTH.as_str(),
+    ] {
+        headers.remove(name);
+    }
+    headers.insert(header::CONTENT_LENGTH, bytes.len().into());
+    let mut out = Request::new(Full::new(Bytes::from(bytes)));
+    *out.method_mut() = parts.method;
+    *out.uri_mut() = path.parse()?;
+    *out.headers_mut() = headers;
+
+    let tcp = TcpStream::connect((host.as_str(), port)).await?;
+    tcp.set_nodelay(true).ok();
+    let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(tcp)).await?;
+    tokio::spawn(async move {
+        if let Err(e) = conn.await {
+            tracing::debug!("http upstream connection closed: {e}");
+        }
+    });
+    let resp = sender.send_request(out).await?;
+    let (mut rp, rb) = resp.into_parts();
+    for name in [
+        "connection",
+        "keep-alive",
+        "proxy-connection",
+        "proxy-authenticate",
+        "te",
+        "trailer",
+        "transfer-encoding",
+        "upgrade",
+    ] {
+        rp.headers.remove(name);
+    }
+    Ok(Response::from_parts(rp, rest::incoming(rb)))
 }
 
 async fn tunnel(mut io: TokioIo<hyper::upgrade::Upgraded>, host: &str, port: u16) -> Result<()> {

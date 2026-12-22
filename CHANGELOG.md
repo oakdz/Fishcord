@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.2 — plain HTTP proxy + clean link opener
+
+- Fishcord now forwards plain HTTP proxy requests (`GET http://discord.com/...`) over HTTP/1.1 instead of answering 405, so apps with `HTTP_PROXY` pointing at Fishcord reach sites normally (`http://discord.com` redirects to HTTPS and loads through the proxy).
+- `launch` puts a small `xdg-open` wrapper first on Phoenix's PATH that strips proxy/CA/LD_PRELOAD variables before opening external links, so browsers and other apps opened from Phoenix no longer inherit Fishcord's proxy environment.
+
 ## 0.5.1 — normal Phoenix download links
 
 - Documented where to download a normal desktop Discord Phoenix build with the access gate removed: Vendicated's Discord Phoenix Patcher web tool (Linux/macOS/Windows), its source, and the Arch AUR `discord-phoenix` package; added the same links to release notes and archive `RELEASE.txt`.
