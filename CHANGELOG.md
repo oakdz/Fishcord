@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.1 — gateway plugins apply live
+
+- The gateway is now always decoded/bridged (instead of only when a gateway plugin was enabled at connect time). This keeps the proxy's account picture (user id, emoji, channels, Nitro tier) current and lets `message_logger`, `fake_nitro`, `fake_badges`, `original_images`, `clear_urls`, `silent_read`, `no_quests`, `presence_tweaks`, `keyword_notify`, `no_embeds` and `hide_typing` be toggled in Fishcord UI and take effect on the next gateway event without reconnecting.
+- Verified live: `gateway connected (Json, Zstd)` through the signed-in Phoenix session; `silent_typing` off → Discord 401, toggled on via `/fishcord/toggle` → proxy answers 204, toggled off → 401 again; `no_track` continues answering `/science` locally.
+
 ## 0.4.0 — Fishcord plugins in Phoenix settings
 
 - Added a native in-client settings page: **Fishcord UI** under *Other* in Phoenix User Settings, with a Fishcord header and native Mana switch rows for all 17 plugins (name, description, live on/off state).

@@ -74,9 +74,11 @@ pub async fn upgrade(
         };
         let client =
             WebSocketStream::from_raw_socket(TokioIo::new(upgraded), Role::Server, None).await;
+        // Always decode the gateway. That keeps the proxy's picture of the account current and
+        // lets gateway plugins (logging, badges, Nitro emoji, read receipts, ...) be switched on
+        // live without reconnecting.
         let result = match codec {
-            Ok(c) if app.gateway_active() => bridge(app, client, upstream, c).await,
-            Ok(_) => passthrough(client, upstream).await,
+            Ok(c) => bridge(app, client, upstream, c).await,
             Err(e) => {
                 tracing::warn!("{e:#}; passing the gateway through untouched");
                 passthrough(client, upstream).await
