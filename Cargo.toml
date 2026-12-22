@@ -4,7 +4,7 @@ default-members = [".", "gate-lib"]
 
 [package]
 name = "fishcord"
-version = "0.5.0"
+version = "0.5.1"
 edition = "2024"
 description = "Fishcord: Vencord-style plugins in Rust for Discord's native Rust client (Phoenix), working at the network layer"
 license = "GPL-3.0-only"

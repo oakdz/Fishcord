@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.1 — normal Phoenix download links
+
+- Documented where to download a normal desktop Discord Phoenix build with the access gate removed: Vendicated's Discord Phoenix Patcher web tool (Linux/macOS/Windows), its source, and the Arch AUR `discord-phoenix` package; added the same links to release notes and archive `RELEASE.txt`.
+- Release workflow now publishes with `.github/RELEASE_NOTES.md`.
+
 ## 0.5.0 — cross-platform releases, normal and plugin Phoenix launchers
 
 - Added `fishcord launch --normal` (stock Phoenix: `FISHCORD_CLIENT`, `discord-phoenix` on PATH, `~/.config/discord/phoenix-*`) and `--plugin` (plugin-enabled Phoenix: `~/.local/opt/discord-phoenix`, `--secrets file`). `Auto` keeps preferring the plugin install, then normal.

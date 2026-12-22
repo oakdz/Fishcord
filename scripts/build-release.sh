@@ -42,6 +42,12 @@ and all 17 plugins.
 First run:  ./fishcord setup     (writes config + CA bundle, trusts the CA)
 Then:       ./fishcord-normal-phoenix   or   ./fishcord-plugin-phoenix
 Or pick a binary directly:   FISHCORD_CLIENT=/path/to/discord-phoenix ./fishcord launch
+
+Need a normal Phoenix without the access gate?
+  Web (Linux/macOS/Windows): https://discord-phoenix-patcher.vendicated.workers.dev/
+  Source:                    https://github.com/Vendicated/DiscordPhoenixPatcher
+  Arch Linux (AUR):          https://aur.archlinux.org/packages/discord-phoenix
+After unpacking:  FISHCORD_CLIENT=/path/to/DiscordDevelopment ./fishcord-normal-phoenix
 TXT
 }
 

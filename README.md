@@ -36,6 +36,22 @@ Each archive contains `fishcord-normal-phoenix` / `fishcord-plugin-phoenix` laun
 
 Unpack, run `./fishcord setup` once, then start `./fishcord-normal-phoenix` or `./fishcord-plugin-phoenix`. On Linux x86_64 the archive includes `libfishcord_gate.so` for the access gate and in-client Fishcord UI (supported Phoenix builds); Windows, FreeBSD and NetBSD builds provide the proxy and all 17 plugins. Linux needs `certutil` (`nss` / `libnss3-tools` / `nss-tools`) for `setup`.
 
+### Getting Discord Phoenix without the access gate
+
+Discord Phoenix ships with an account access gate. If you don't have Nitro early access, use one of these mirrors/tools to get a **normal (unmodded) desktop Phoenix build with the gate removed**, for Linux, macOS or Windows:
+
+- **Discord Phoenix Patcher (web, recommended):** https://discord-phoenix-patcher.vendicated.workers.dev/ — downloads Phoenix from Discord's server and patches out the access gate in the browser, producing a normal desktop ZIP. Source: https://github.com/Vendicated/DiscordPhoenixPatcher
+- **Arch Linux (AUR):** `discord-phoenix` — https://aur.archlinux.org/packages/discord-phoenix (gate-patched Phoenix package built with the patcher above).
+- **Direct official `full.distro` files** (unpatched, gate still enforced by Discord): `https://stable.dl2.discordapp.net/distro/phoenix/stable/linux/x64/2.0.101652/full.distro` (replace `linux/x64` and the version for other platforms).
+
+After unpacking the patched Phoenix folder, point Fishcord at its binary:
+
+```sh
+FISHCORD_CLIENT=/path/to/DiscordDevelopment ./fishcord-normal-phoenix
+# or
+./fishcord launch --normal -- /path/to/DiscordDevelopment
+```
+
 ### From source
 
 Requirements: Rust (edition 2024, 1.85+), and on Linux `certutil` (Arch: `nss`, Debian/Ubuntu: `libnss3-tools`, Fedora: `nss-tools`).
