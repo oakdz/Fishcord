@@ -4,6 +4,7 @@
 //! local HTTPS proxy between the client and Discord, terminating Discord's API and gateway hosts with
 //! its own name-constrained CA, and lets plugins change requests, responses and gateway events.
 
+pub mod admin;
 pub mod app;
 pub mod ca;
 pub mod codec;

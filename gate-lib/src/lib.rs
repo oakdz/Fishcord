@@ -9,6 +9,8 @@
 //! Linux x86-64 PIE executables only. If `FISHCORD_GATE_RVA` is missing or anything fails, the
 //! library does nothing and Phoenix runs as shipped.
 
+mod ui;
+
 use std::ffi::c_void;
 
 unsafe extern "C" {
@@ -94,6 +96,7 @@ pub extern "C" fn open_gate() {
         if std::env::var_os("FISHCORD_GATE_QUIET").is_none() {
             eprintln!("[fishcord-gate] access gate open at {addr:#x}");
         }
+        ui::install(base);
     } else {
         eprintln!("[fishcord-gate] could not make {addr:#x} writable");
     }

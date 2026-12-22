@@ -48,6 +48,9 @@ async fn front(
     _peer: SocketAddr,
 ) -> Result<Response<Body>, Infallible> {
     if req.method() != Method::CONNECT {
+        if req.uri().path().starts_with("/fishcord/") {
+            return Ok(crate::admin::handle(app, req).await);
+        }
         let mut r = Response::new(full(
             "Fishcord is an HTTPS proxy: use it as the client's proxy (CONNECT).\n",
         ));

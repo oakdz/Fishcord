@@ -73,6 +73,22 @@ impl App {
         self.cfg.read().unwrap().clone()
     }
 
+    /// Toggle (or set) a plugin at runtime: update the live config, save it to disk and notify
+    /// gateway connections. Used by `fishcord enable/disable` and the in-client settings page.
+    pub fn set_plugin_enabled(&self, name: &str, on: Option<bool>) -> Result<bool> {
+        use anyhow::Context;
+        let mut cfg = (*self.cfg()).clone();
+        let current = cfg
+            .plugin_enabled(name)
+            .with_context(|| format!("no plugin named {name}"))?;
+        let value = on.unwrap_or(!current);
+        cfg.set_plugin(name, value)?;
+        cfg.save(&self.paths.config)?;
+        *self.cfg.write().unwrap() = Arc::new(cfg);
+        self.reloads.send_modify(|n| *n += 1);
+        Ok(value)
+    }
+
     /// Re-read config.toml whenever it changes (checked every 2 s).
     pub fn spawn_reloader(self: &Arc<Self>) {
         let app = self.clone();

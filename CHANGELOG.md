@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.0 — Fishcord plugins in Phoenix settings
+
+- Added a native in-client settings page: **Fishcord UI** under *Other* in Phoenix User Settings, with a Fishcord header and native Mana switch rows for all 17 plugins (name, description, live on/off state).
+- `gate-lib/src/ui.rs`: takes over the flag-gated Phoenix Dev page (page 25) on Phoenix 2.0.101652 — lowers the visibility guard (`cmp edx, 16` → 15), renames `Phoenix Dev` / `DESKTOP_PHOENIX_DEV` to `Fishcord UI` / `DESKTOP_FISHCORD_DEV`, hooks `host::section` with a generated trampoline so page 25 renders the Fishcord page via Phoenix's own GPUI/Mana builders (`Div`, `TextBlock`, `Switch`), and wires switch callbacks to the local control API. Bytes are verified before patching; unsupported builds keep their shipped page.
+- Added Fishcord's local control API on the proxy port: `GET /fishcord/plugins`, `GET /fishcord/health`, `POST /fishcord/toggle?id=&enabled=`; toggles update the live config, save `config.toml`, and notify gateway connections.
+- Verified live: opened Settings → Fishcord UI in Phoenix 2.0.101652, saw all plugin rows, and toggled Silent Typing and Fake Nitro switches (config + API state updated immediately, then restored).
+
 ## 0.3.0 — own access gate
 
 - Added Fishcord's own Phoenix access-gate opener: `src/gate.rs` locates the client-access read function in the ELF binary (literal + call/cmp-2 pattern, no disassembler dependency) and `gate-lib` (`libfishcord_gate.so`) patches it in memory to `mov al, 2; ret` from an LD_PRELOAD constructor.

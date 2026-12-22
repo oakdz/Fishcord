@@ -11,6 +11,8 @@ Fishcord ports that plugin model to Rust and moves it down a layer: every Discor
 - **Proxy core:** HTTPS `CONNECT` interception for Discord API + gateway hosts, local name-constrained CA (only `discord.com`, `discordapp.com`, `discord.gg`), JSON and Erlang ETF gateway codecs, `zlib-stream` and `zstd-stream` compression. All six gateway encoding/compression combinations round-trip against the live Discord gateway in `fishcord selftest`.
 - **Phoenix:** verified signed-in on the Sunbird-installed Phoenix `2.0.101652` (opt layout); the stock `2.0.101989` build is also supported by the gate locator. Phoenix reads `HTTPS_PROXY` / `ALL_PROXY` and `SSL_CERT_FILE`; Fishcord's launcher sets all of them and generates a PEM bundle of public roots + the local CA. Phoenix's native stack (rustls-platform-verifier 0.7.1 → rustls-native-certs 0.8.5) trusts the bundle without root. Phoenix's CEF module uses the NSS database, which `fishcord trust` updates with `certutil`. A live signed-in run through Fishcord logged `gateway connected (Json, Zstd)` and `signed in: READY`, and `no_track` answered its `/science` calls locally.
 - **Own access gate:** Fishcord locates Phoenix's client-access read function in the binary (`fishcord gate` shows the RVA and literal) and preloads a tiny Rust shim (`libfishcord_gate.so`) that rewrites it in memory to `mov al, 2; ret` before the client draws. Both installed builds are located (`0xff88684` on `2.0.101652`, `0xfdf235e` on `2.0.101989`). No Sunbird loader is needed; nothing on disk is modified; helper child processes are left alone via `FISHCORD_GATE_EXE`.
+- **In-client settings:** Phoenix User Settings now has a **Fishcord UI** page (under *Other*, where the flag-gated Phoenix Dev page was) listing every Fishcord plugin with native Mana switches: title, description and on/off state live from the proxy. Toggling a switch calls Fishcord's local control API and saves `config.toml` immediately. Implemented in `gate-lib/src/ui.rs` by hooking Phoenix's `host::section` render, verified byte-for-byte against Phoenix `2.0.101652`; other builds keep their original page and log `[fishcord-ui] unsupported Phoenix build`.
+- **Local control API:** on the proxy port for loopback: `GET /fishcord/plugins` (tab-separated id, name, description, enabled) and `POST /fishcord/toggle?id=<plugin>&enabled=0|1` (updates the live config and saves it). The settings page uses these; curl works too.
 - **Plugin API:** 17 plugins (below), mutable REST responses, local API replies, gateway event rewriting/dropping, outbound presence and message rewriting, live config reload, per-plugin typed settings.
 - **Not covered:** UI-only tweaks (custom CSS, extra panels, custom context-menu entries inside GPUI). Those would need per-build binary hooking and are not part of this network-layer port.
 
@@ -98,6 +100,8 @@ fishcord enable presence_tweaks
 ```
 
 Config changes apply live (re-read every 2 s); presence changes are re-sent to the gateway immediately when the status differs. Message-logger edits appear on new events; gateway plugins take effect on reconnect (Ctrl+R).
+
+**In the client:** open User Settings (Ctrl+,) and pick **Fishcord UI** at the bottom of the sidebar (under *Other*). Every plugin is a native switch row; flipping one updates `config.toml` and the running proxy immediately. The page title/header reads "Fishcord UI", with a "Fishcord" card at the top.
 
 ## How it works
 
