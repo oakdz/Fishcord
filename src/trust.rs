@@ -22,11 +22,33 @@ fn run(cmd: &mut Command) -> Result<()> {
     Ok(())
 }
 
-/// NSS databases Chromium/Electron builds of Discord read on Linux (native, Flatpak, Snap).
+/// NSS databases browsers and Chromium/Electron builds of Discord read on Linux (native, Flatpak,
+/// Snap, Firefox/LibreWolf profiles). External browsers can inherit Phoenix's proxy environment
+/// when opened from the client, so they need to trust Fishcord's CA too.
 #[cfg(all(unix, not(target_os = "macos")))]
 fn nss_dbs() -> Vec<PathBuf> {
     let home = dirs::home_dir().unwrap_or_default();
     let mut v = vec![home.join(".pki/nssdb")];
+    for root in [
+        home.join(".mozilla/firefox"),
+        home.join(".config/mozilla/firefox"),
+        home.join("snap/firefox/common/.mozilla/firefox"),
+        home.join(".var/app/org.mozilla.firefox/.mozilla/firefox"),
+        home.join(".librewolf"),
+        home.join(".config/librewolf"),
+        home.join(".waterfox"),
+        home.join(".config/waterfox"),
+    ] {
+        let Ok(entries) = std::fs::read_dir(&root) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let db = entry.path();
+            if db.join("cert9.db").is_file() {
+                v.push(db);
+            }
+        }
+    }
     for app in [
         "com.discordapp.Discord",
         "com.discordapp.DiscordCanary",
