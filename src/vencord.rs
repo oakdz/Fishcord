@@ -62,6 +62,9 @@ const SAME: &[(&str, &[&str])] = &[
     ("ghost_ping", &["GhostPingAlert"]),
     ("relationship_notifier", &["RelationshipNotifier"]),
     ("auto_dnd", &["AutoDNDWhilePlaying"]),
+    ("send_timestamps", &["SendTimestamps"]),
+    ("tone_indicators", &["ToneIndicators"]),
+    ("forward_info", &["BetterForwardMeta"]),
     ("declutter", &["NoProfileThemes"]),
     ("clean_channel_names", &["CleanChannelName"]),
 ];

@@ -41,6 +41,18 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
+## Testcord, Equicord and Vencord
+
+Several plugins do the same job as plugins from these projects, which Testcord bundles. They were rewritten in Rust for a
+different place (network traffic instead of Discord's web client). `polish_wording`, `clean_channel_names`,
+`strip_invisible`, `embeddable_links` and `rickroll_warning` also take word lists, character ranges, name-cleaning rules
+or default hosts from the originals.
+
+- Testcord: https://github.com/TestcordDev/Testcord
+- Equicord: https://github.com/Equicord/Equicord
+- Vencord: https://github.com/Vendicated/Vencord, Copyright (c) Vendicated and contributors
+- License: GPL-3.0-or-later, included here under GPL-3.0
+
 ## Other Rust dependencies
 
 The crate dependencies listed in `Cargo.lock` are used under their respective licenses; run

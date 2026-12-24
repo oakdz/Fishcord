@@ -13,7 +13,7 @@ Fishcord ports that plugin model to Rust and moves it down a layer: every Discor
 - **Own access gate:** Fishcord locates Phoenix's client-access read function in the binary (`fishcord gate` shows the RVA and literal) and preloads a tiny Rust shim (`libfishcord_gate.so`) that rewrites it in memory to `mov al, 2; ret` before the client draws. Both installed builds are located (`0xff88684` on `2.0.101652`, `0xfdf235e` on `2.0.101989`). No Sunbird loader is needed; nothing on disk is modified; helper child processes are left alone via `FISHCORD_GATE_EXE`.
 - **In-client settings:** Phoenix User Settings now has a **Fishcord UI** page (under *Other*, where the flag-gated Phoenix Dev page was) listing every Fishcord plugin with native Mana switches: title, description and on/off state live from the proxy. Toggling a switch calls Fishcord's local control API and saves `config.toml` immediately. Implemented in `gate-lib/src/ui.rs` by hooking Phoenix's `host::section` render, verified byte-for-byte against Phoenix `2.0.101652`; other builds keep their original page and log `[fishcord-ui] unsupported Phoenix build`.
 - **Local control API:** on the proxy port for loopback: `GET /fishcord/plugins` (tab-separated id, name, description, enabled) and `POST /fishcord/toggle?id=<plugin>&enabled=0|1` (updates the live config and saves it). Requests from web pages are refused. The settings page uses these; curl works too.
-- **Plugin API:** 17 plugins (below), mutable REST responses, local API replies, gateway event rewriting/dropping, outbound presence and message rewriting, live config reload, per-plugin typed settings.
+- **Plugin API:** 42 plugins (below), hooks for message text and incoming messages, mutable REST responses, local API replies, gateway event rewriting/dropping, outbound presence and message rewriting, live config reload, per-plugin typed settings.
 - **Not covered:** UI-only tweaks (custom CSS, extra panels, custom context-menu entries inside GPUI). Those would need per-build binary hooking and are not part of this network-layer port.
 
 ## Install
@@ -34,7 +34,7 @@ Each archive contains `fishcord-normal-phoenix` / `fishcord-plugin-phoenix` laun
 - **normal-phoenix** runs the stock Phoenix install (`fishcord launch --normal`: `FISHCORD_CLIENT`, `discord-phoenix` on PATH, or `~/.config/discord/phoenix-*`).
 - **plugin-phoenix** runs the plugin-enabled Phoenix install (`fishcord launch --plugin`: `FISHCORD_CLIENT` or `~/.local/opt/discord-phoenix`), passing `--secrets file`.
 
-Unpack, run `./fishcord setup` once, then start `./fishcord-normal-phoenix` or `./fishcord-plugin-phoenix`. On Linux x86_64 the archive includes `libfishcord_gate.so` for the access gate and in-client Fishcord UI (supported Phoenix builds); Windows, FreeBSD and NetBSD builds provide the proxy and all 17 plugins. Linux needs `certutil` (`nss` / `libnss3-tools` / `nss-tools`) for `setup`.
+Unpack, run `./fishcord setup` once, then start `./fishcord-normal-phoenix` or `./fishcord-plugin-phoenix`. On Linux x86_64 the archive includes `libfishcord_gate.so` for the access gate and in-client Fishcord UI (supported Phoenix builds); Windows, FreeBSD and NetBSD builds provide the proxy and all 42 plugins. Linux needs `certutil` (`nss` / `libnss3-tools` / `nss-tools`) for `setup`.
 
 ### Getting Discord Phoenix without the access gate
 
@@ -60,6 +60,7 @@ In Fishcord, open **Setup** and click **Trust certificate** (macOS asks for your
 
 Good to know:
 
+- Discord is opened the way Finder would, so it asks for the microphone, camera and screen recording under its own name.
 - Trusting the certificate is required on macOS. Clients that verify through the system read the keychain and ignore `SSL_CERT_FILE`. It is added to your login keychain for TLS only.
 - **Start in the menu bar at login** (under Setup) keeps the proxy running without the window. `fishcord service install --auto-start` does the same without an icon, as a launchd agent.
 - The access gate opener and the in-client settings page are Linux only. The Mac app launches Discord as it is and uses its own window for settings.
@@ -70,16 +71,16 @@ To build the app yourself on a Mac: `bash scripts/build-macos.sh`.
 
 ### From source
 
-Requirements: Rust (edition 2024, 1.85+), and on Linux `certutil` (Arch: `nss`, Debian/Ubuntu: `libnss3-tools`, Fedora: `nss-tools`).
+Requirements: Rust 1.95+, and on Linux `certutil` (Arch: `nss`, Debian/Ubuntu: `libnss3-tools`, Fedora: `nss-tools`).
 
 ```sh
 cargo build --release
 ./target/release/fishcord setup
 ```
 
-`setup` writes `~/.config/fishcord/config.toml`, creates the local CA under `~/.local/share/fishcord/`, imports plugin choices from Vencord / Testcord / Equicord / Vesktop settings if present, writes `ca-bundle.pem`, copies `libfishcord_gate.so` into the data directory, and trusts the CA in your NSS database. It also prints the detected Phoenix path and the located access-gate RVA.
+`setup` writes `~/.config/fishcord/config.toml`, creates the local CA under `~/.local/share/fishcord/`, imports plugin choices from Vencord / Testcord / Equicord / Vesktop settings if present (only the first time), writes `ca-bundle.pem`, copies `libfishcord_gate.so` into the data directory, and trusts the CA in your NSS database. It also prints the detected Phoenix path and the located access-gate RVA.
 
-Then quit Discord fully and start it through Fishcord:
+Then quit Discord fully and start it through Fishcord (if the service or tray is already running, `launch` uses that one):
 
 ```sh
 ./target/release/fishcord launch
@@ -114,6 +115,7 @@ fishcord run                 Run the proxy in the foreground
 fishcord launch [--normal|--plugin] [-- cmd...]
                              Run the proxy and launch Phoenix (stock or plugin-enabled install)
 fishcord setup               First-time setup (config, CA, bundle, trust, import)
+fishcord stop                Stop a Fishcord running in the background
 fishcord trust | untrust     Add / remove the local CA (NSS store, login keychain, Windows store)
 fishcord plugins             List plugins, states, tags and upstream names
 fishcord enable|disable|toggle NAME
@@ -133,25 +135,59 @@ Environment: `FISHCORD_CONFIG`, `FISHCORD_DATA` move config/data, `FISHCORD_LOG=
 
 ## Plugins
 
-| Plugin | Upstream | What it does |
+| Plugin | Does | Counterpart |
 | --- | --- | --- |
-| `no_track` (on by default) | NoTrack | Blocks analytics and crash-report endpoints (`/science`, `/metrics`, `/error-reporting-proxy`). |
-| `silent_typing` | SilentTyping | Never sends typing indicators. |
-| `unindent` | Unindent | Strips shared indentation from code blocks you send or edit. |
-| `message_logger` | MessageLogger | Keeps deleted messages visible, shows edit history, saves everything to `logs/messages.jsonl`. |
-| `fake_nitro` | FakeNitro | Sends unusable emoji as linked images; unlocks emoji pickers by spoofing `premium_type`. |
-| `relationship_notifier` | RelationshipNotifier | Desktop notification when unfriended, cancelled/declined request, or removed from a server/group. |
-| `game_activity_toggle` | GameActivityToggle | Hides "Playing …" from your presence while enabled. |
-| `silent_read` | SilentRead | Swallows read acknowledgements, so DMs don't show "Seen". |
-| `original_images` | FixImagesQuality | Rewrites attachment/embed `proxy_url` back to the original CDN URL (gateway + REST). |
-| `clear_urls` | ClearURLs | Strips `utm_*`, `fbclid`, `gclid` and friends from sent and received links. |
-| `no_quests` | Questify | Answers `/quests/@me` with an empty list, swallows quest writes, drops quest events. |
-| `presence_tweaks` | GameActivityToggle / CustomIdle | Force online/idle/dnd/invisible; hide Spotify, custom status or watching activities. |
-| `keyword_notify` | KeywordNotify | Desktop notification when an incoming message matches your keywords or regexes, with per-keyword cooldown. |
-| `silent_mentions` | SilentMessageToggle | Rewrites `allowed_mentions` so `@everyone`, roles, users and replies show as text without pinging. |
-| `fake_badges` | BadgeSpoofer | Overrides your own `public_flags` bitmask in READY, USER_UPDATE and `/users/@me`. |
-| `no_embeds` | NoEmbed | Removes embeds from incoming messages and history. |
-| `hide_typing` | TypingTweaks | Drops incoming `TYPING_START` events. |
+| **Privacy** | | |
+| `no_track` (on by default) | Block Discord's analytics and crash reports. | NoTrack |
+| `silent_typing` | Hide your typing indicator from others. | SilentTyping |
+| `silent_read` | Don't send read receipts when you open a channel or DM. | SilentRead |
+| `strip_invisible` | Remove hidden characters that can track copied text, sent and received. | ZeroWidthSanitizer |
+| `clear_urls` | Strip tracking parameters like utm_source and fbclid from links in messages. | ClearURLs |
+| `anonymise_files` | Give files you upload a neutral name, keeping the extension. | AnonymiseFileNames |
+| **Messages you send** | | |
+| `normalize_links` | Turn canary and PTB message links into normal ones, sent and received. | NormalizeMessageLinks |
+| `unindent` | Strip shared indentation from code blocks you send. | Unindent |
+| `text_replace` | Replace words in messages you send, using your own list. | TextReplace, Abbreviation, ProfanityFilter |
+| `polish_wording` | Fix capitals and missing apostrophes in messages you send. | PolishWording, Grammar, WriteUpperCase |
+| `text_style` | Send messages in small caps, bold, fullwidth, 1337, UwU and other styles. | SmallCaps, BoldText, VaporwaveText, ClapText, SpaceOut, LeetText, TalkInReverse, Annoiler, Nyaaa |
+| `embeddable_links` | Swap X, TikTok and Instagram links you send for versions that play in Discord. | EmbeddedURLs |
+| `signature` | Add a line of your own under every message you send. | Signature, SentFromMyUname |
+| `fake_nitro` | Send any emoji without Nitro as linked images and unlock emoji pickers. | FakeNitro |
+| `silent_messages` | Send messages as @silent, so nobody gets a push notification. | SilentMessageToggle |
+| `silent_mentions` | Keep @everyone, role, user and reply mentions as text without pinging anyone. | SilentMessageToggle |
+| **Messages you receive** | | |
+| `no_blocked_messages` | Drop new messages and typing from people you've blocked, without a trace. | NoBlockedMessages |
+| `hide_typing` | Don't show other people's typing indicators. | TypingTweaks |
+| `message_logger` | Keep deleted messages visible, show edit history and save both to disk. | MessageLogger |
+| `block_keywords` | Hide messages that contain words you choose. | BlockKeywords |
+| `hide_users` | Hide messages and typing from chosen people without blocking them. | ClientSideBlock |
+| `show_spam` | Show messages Discord hides because the sender is a "likely spammer". | ILoveSpam |
+| `reveal_spoilers` | Show spoiler text and files right away. | RevealAllSpoilers |
+| `hide_edited` | Don't show "(edited)" after messages. | NoEditedTimestamp |
+| `rickroll_warning` | Mark links that lead to well-known rickrolls. | AntiRickroll |
+| `content_warning` | Put messages with words you choose behind a spoiler, files included. | ContentWarning, TriggerWarning |
+| **Media** | | |
+| `sticker_blocker` | Hide all stickers, or only the ones you list. | StickerBlocker |
+| `no_embeds` | Remove link embeds from incoming messages and message history. | NoEmbed |
+| `original_images` | Load attachments and embed media at their original quality instead of resized proxies. | FixImagesQuality |
+| **Notifications** | | |
+| `ghost_ping` | Notify you when someone deletes a message that pinged you. | GhostPingAlert |
+| `relationship_notifier` | Notify you when you're unfriended or removed from a server or group. | RelationshipNotifier |
+| `keyword_notify` | Send a desktop notification when an incoming message contains one of your keywords. | KeywordNotify |
+| `ignore_calls` | Don't ring for calls from chosen DMs and groups, or from anyone. | IgnoreCalls |
+| `anti_ping` | Stop @everyone, role mentions or chosen people from pinging you. | AntiPing, SilenceUsers |
+| **Your status** | | |
+| `auto_dnd` | Appear as Do Not Disturb while you're playing a game. | AutoDNDWhilePlaying |
+| `game_activity_toggle` | While on, your status doesn't show the game you're playing. | GameActivityToggle |
+| `presence_tweaks` | Force a status and hide Spotify, custom status or chosen games and apps. | IgnoreActivities, SpotifyActivityToggle |
+| `custom_rpc` | Show an activity of your own on your profile. | CustomRPC |
+| **Appearance** | | |
+| `no_quests` | Hide Discord Quests and stop the client enrolling in or tracking them. | Questify |
+| `fake_badges` | Show custom badge flags on your own profile. | ClientSideBadges |
+| `declutter` | Remove other people's profile themes, decorations, nameplates, name fonts and server tags. | NoProfileThemes, Declutter, JunkCleanup |
+| `clean_channel_names` | Remove emoji and decoration from channel names. Turn it off before renaming channels. | CleanChannelName |
+
+The last column names the Vencord, Equicord or Testcord plugins that do the same job. [docs/TESTCORD.md](docs/TESTCORD.md) lists what was ported from Testcord and what can't be.
 
 ```sh
 fishcord enable message_logger
@@ -163,7 +199,7 @@ fishcord config set plugins.presence_tweaks.status "invisible"
 fishcord enable presence_tweaks
 ```
 
-Config changes apply live (re-read every 2 s); presence changes are re-sent to the gateway immediately when the status differs. Message-logger edits appear on new events; gateway plugins take effect on reconnect (Ctrl+R).
+Config changes apply live (re-read every 2 s), and your status is sent again right away if a change affects it. Plugins that change what Discord loads at startup (`fake_nitro` pickers, `fake_badges`, `declutter`, `clean_channel_names`) show fully after a reload (Ctrl+R, or Cmd+R on a Mac).
 
 **In the client:** open User Settings (Ctrl+,) and pick **Fishcord UI** at the bottom of the sidebar (under *Other*). Every plugin is a native switch row; flipping one updates `config.toml` and the running proxy immediately. The page title/header reads "Fishcord UI", with a "Fishcord" card at the top.
 
@@ -183,11 +219,13 @@ Fishcord proxy (127.0.0.1:18463)
 
 Plugins implement `plugins::Plugin`:
 
+- `on_text` — rewrite the text of messages you send or edit.
+- `on_message` — change or hide an incoming message: live, from history, pins, search, or quoted.
 - `on_request` — inspect or rewrite an outgoing request body, or answer locally (`Reply::json`, `Reply::no_content`).
 - `on_response` — rewrite a REST JSON response (body or status).
 - `on_dispatch` — rewrite, replace, extend or drop a server → client gateway payload.
 - `on_send` — rewrite what the client sends to the gateway (presence, etc.).
-- `uses_gateway` / `wants_request` / `wants_response` gate which traffic is decoded, so disabled plugins cost nothing.
+- `wants_request` / `wants_response` decide which API bodies are read at all. The set of active plugins is worked out once per config change, so plugins that are off cost nothing.
 
 See [docs/PLUGINS.md](docs/PLUGINS.md) for the plugin guide, settings reference and flag bit values.
 
@@ -200,6 +238,6 @@ General Public License as published by the Free Software Foundation, version 3 o
 The network proxy architecture, gateway codec and the original seven plugin implementations were
 ported from [Ashcord](https://github.com/Tjabooo/ashcord) (Copyright (c) 2026 Tjabooo, MIT); those
 portions remain available under MIT and are included here under GPL-3.0-only. See
-[THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md). Fishcord's additions — additional plugins,
-extended plugin API, own access gate, in-client Fishcord UI and local control API — are
+[THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md). Fishcord's additions — additional plugins (several after Testcord, Equicord and Vencord, GPL-3.0),
+extended plugin API, window, macOS support, own access gate, in-client Fishcord UI and local control API — are
 GPL-3.0-only. Not affiliated with Discord, Vencord, Equicord, Testcord or Ashcord.

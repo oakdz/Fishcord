@@ -7,6 +7,8 @@
 use super::words::{self, Kind};
 use super::{Cx, Dispatch, Info, Plugin};
 use crate::val::Val;
+use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
+use base64::{Engine, alphabet};
 use regex::Regex;
 use std::sync::LazyLock;
 
@@ -337,6 +339,9 @@ impl Plugin for RickrollWarning {
     }
 }
 
+/// Discord's message type for replies.
+const REPLY: i64 = 19;
+
 /// Take the ping out of mass mentions (Testcord: AntiPing; Equicord: SilenceUsers).
 pub struct AntiPing;
 
@@ -345,8 +350,8 @@ impl Plugin for AntiPing {
         Info {
             id: "anti_ping",
             name: "Anti Ping",
-            vencord: "AntiPing, SilenceUsers",
-            about: "Stop @everyone, role mentions or chosen people from pinging you.",
+            vencord: "AntiPing, SilenceUsers, ReplyPingControl",
+            about: "Stop @everyone, role mentions, replies or chosen people from pinging you.",
             tags: &["notifications", "filter"],
         }
     }
@@ -364,12 +369,206 @@ impl Plugin for AntiPing {
         if o.roles || silenced {
             changed |= msg.clear_list("mention_roles");
         }
-        if silenced && let Some(list) = msg.get_mut("mentions").and_then(Val::as_list_mut) {
+        let reply = o.replies && msg.get("type").and_then(Val::as_i64) == Some(REPLY);
+        let to_me = cx
+            .account
+            .is_me(msg.id_at(&["referenced_message", "author", "id"]));
+        if (silenced || (reply && to_me))
+            && let Some(list) = msg.get_mut("mentions").and_then(Val::as_list_mut)
+        {
             let before = list.len();
             list.retain(|u| !cx.account.is_me(u.id_at(&["id"])));
             changed |= list.len() != before;
         }
         changed
+    }
+}
+
+/// Explain tone indicators (Equicord and Testcord: ToneIndicators).
+pub struct ToneIndicators;
+
+const TONES: &[(&str, &str)] = &[
+    ("ay", "at you"),
+    ("c", "copypasta"),
+    ("cb", "clickbait"),
+    ("dir", "directed at you"),
+    ("fex", "for example"),
+    ("gen", "genuine"),
+    ("genq", "genuine question"),
+    ("hj", "half joking"),
+    ("hsrs", "half serious"),
+    ("hyp", "hyperbole"),
+    ("ij", "inside joke"),
+    ("info", "just information"),
+    ("j", "joking"),
+    ("lh", "light-hearted"),
+    ("li", "literally"),
+    ("lu", "a little upset"),
+    ("nav", "not a vent"),
+    ("nay", "not at you"),
+    ("nbh", "nobody here"),
+    ("neg", "in a negative way"),
+    ("nm", "not mad"),
+    ("nsrs", "not serious"),
+    ("ot", "off topic"),
+    ("p", "platonic"),
+    ("pos", "in a positive way"),
+    ("q", "quote"),
+    ("r", "romantic"),
+    ("ref", "reference"),
+    ("rh", "rhetorical question"),
+    ("s", "sarcastic"),
+    ("srs", "serious"),
+    ("t", "teasing"),
+    ("th", "threat"),
+];
+
+fn tones(text: &str) -> Vec<String> {
+    // A word of its own, so "and/or" and "/r/fish" are not indicators.
+    static TAG: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?:^|\s)/([a-z]{1,4})(?:$|[\s.,!?)])").unwrap());
+    let mut found: Vec<String> = Vec::new();
+    for (kind, prose) in words::segments(text) {
+        if kind != Kind::Prose {
+            continue;
+        }
+        let mut at = 0;
+        while let Some(c) = TAG.captures_at(prose, at) {
+            let tag = c.get(1).unwrap();
+            // The space after one indicator is also the one before the next.
+            at = tag.end();
+            if let Some((_, meaning)) = TONES.iter().find(|(t, _)| *t == tag.as_str()) {
+                let line = format!("/{} = {meaning}", tag.as_str());
+                if !found.contains(&line) {
+                    found.push(line);
+                }
+            }
+        }
+    }
+    found
+}
+
+impl Plugin for ToneIndicators {
+    fn info(&self) -> Info {
+        Info {
+            id: "tone_indicators",
+            name: "Tone Indicators",
+            vencord: "ToneIndicators",
+            about: "Explain tone indicators like /srs and /hj under the message.",
+            tags: &["chat", "utility"],
+        }
+    }
+    fn reads_messages(&self) -> bool {
+        true
+    }
+    fn on_message(&self, cx: &mut Cx, msg: &mut Val) -> bool {
+        let found = msg.str_at(&["content"]).map(tones).unwrap_or_default();
+        !found.is_empty()
+            && !mine(cx, msg)
+            && msg.edit_str("content", |t| format!("{t}\n-# {}", found.join(", ")))
+    }
+}
+
+/// Show what Base64 text says (Equicord: DecodeBase64).
+pub struct DecodeBase64;
+
+fn decoded(text: &str) -> Option<String> {
+    static WORD: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"[A-Za-z0-9+/_-]{16,}={0,2}").unwrap());
+    let any = GeneralPurpose::new(
+        &alphabet::STANDARD,
+        GeneralPurposeConfig::new().with_decode_padding_mode(DecodePaddingMode::Indifferent),
+    );
+    words::segments(text)
+        .into_iter()
+        .filter(|(kind, _)| *kind != Kind::Link)
+        .flat_map(|(_, s)| WORD.find_iter(s))
+        .find_map(|m| {
+            let standard = m.as_str().replace('-', "+").replace('_', "/");
+            let plain = String::from_utf8(any.decode(standard).ok()?).ok()?;
+            // Ordinary long words decode too, but never to clean text.
+            let clean = plain.chars().all(|c| !c.is_control() || c == '\n');
+            clean.then(|| words::snippet(&plain, 300))
+        })
+        .filter(|t| !t.is_empty())
+}
+
+impl Plugin for DecodeBase64 {
+    fn info(&self) -> Info {
+        Info {
+            id: "decode_base64",
+            name: "Decode Base64",
+            vencord: "DecodeBase64",
+            about: "Show the meaning of Base64 text under the message.",
+            tags: &["chat", "utility"],
+        }
+    }
+    fn reads_messages(&self) -> bool {
+        true
+    }
+    fn on_message(&self, cx: &mut Cx, msg: &mut Val) -> bool {
+        if mine(cx, msg) {
+            return false;
+        }
+        let Some(plain) = msg.str_at(&["content"]).and_then(decoded) else {
+            return false;
+        };
+        msg.edit_str("content", |t| format!("{t}\n-# Base64: {plain}"))
+    }
+}
+
+/// Say where a forwarded message comes from (Testcord: BetterForwardMeta).
+pub struct ForwardInfo;
+
+impl Plugin for ForwardInfo {
+    fn info(&self) -> Info {
+        Info {
+            id: "forward_info",
+            name: "Forward Info",
+            vencord: "BetterForwardMeta",
+            about: "Show the channel, server and time a forwarded message comes from.",
+            tags: &["chat", "utility"],
+        }
+    }
+    fn reads_messages(&self) -> bool {
+        true
+    }
+    fn on_message(&self, cx: &mut Cx, msg: &mut Val) -> bool {
+        const FORWARD: i64 = 1;
+        let kind = msg.at(&["message_reference", "type"]).and_then(Val::as_i64);
+        let (Some(FORWARD), Some(channel)) =
+            (kind, msg.id_at(&["message_reference", "channel_id"]))
+        else {
+            return false;
+        };
+        let a = &cx.account;
+        let known =
+            a.channel_names.contains_key(&channel) || a.channel_guild.contains_key(&channel);
+        let Some(copy) = msg
+            .get_mut("message_snapshots")
+            .and_then(Val::as_list_mut)
+            .and_then(|l| l.first_mut())
+            .and_then(|s| s.get_mut("message"))
+        else {
+            return false;
+        };
+        let when = copy
+            .str_at(&["timestamp"])
+            .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
+            .map(|t| format!("<t:{}:f>", t.timestamp()));
+        let place = known.then(|| format!("from {}", a.place_of(channel)));
+        let parts: Vec<String> = place.into_iter().chain(when).collect();
+        if parts.is_empty() {
+            return false;
+        }
+        let line = format!("-# Forwarded {}", parts.join(", "));
+        copy.edit_str("content", |t| {
+            if t.is_empty() {
+                line
+            } else {
+                format!("{t}\n{line}")
+            }
+        })
     }
 }
 
@@ -530,6 +729,78 @@ mod tests {
         assert_eq!(
             d.payload.at(&["d", "mention_everyone"]),
             Some(&Val::Bool(false))
+        );
+    }
+
+    #[test]
+    fn explains_tones() {
+        assert_eq!(
+            tones("ok /srs /j. and/or /r/fish `/hj` /zzz /srs"),
+            ["/srs = serious", "/j = joking"]
+        );
+        let mut w = world();
+        let d = receive(
+            &mut w,
+            &ToneIndicators,
+            r#"{"content":"hi /lh","author":{"id":"9"}}"#,
+        );
+        assert_eq!(text(&d), "hi /lh\n-# /lh = light-hearted");
+    }
+
+    #[test]
+    fn decodes_base64_and_nothing_else() {
+        assert_eq!(
+            decoded("see aGVsbG8gdGhlcmUgZmlzaA== ok").unwrap(),
+            "hello there fish"
+        );
+        assert_eq!(
+            decoded("`16nXnNeV150g16fXqNek15nXldef`").unwrap(),
+            "שלום קרפיון"
+        );
+        for no in [
+            "Supercalifragilisticexpialidocious",
+            "https://a.b/aGVsbG8gdGhlcmUgZmlzaA==",
+            "1170000000000000000",
+            "aaaaaaaaaaaaaaaaaaaaaaaa",
+            "short aGk=",
+        ] {
+            assert_eq!(decoded(no), None, "{no}");
+        }
+    }
+
+    #[test]
+    fn forwards_say_where_from() {
+        let mut w = world();
+        w.account.channel_names.insert(7, "reef".into());
+        let msg = r#"{"content":"","author":{"id":"9"},"message_reference":{"type":1,"channel_id":"7"},"message_snapshots":[{"message":{"content":"hi","timestamp":"2026-12-24T10:00:00+00:00"}}]}"#;
+        let d = receive(&mut w, &ForwardInfo, msg);
+        let copy = &d.payload.at(&["d", "message_snapshots"]).unwrap().as_list()[0];
+        assert_eq!(
+            copy.str_at(&["message", "content"]),
+            Some("hi\n-# Forwarded from #reef, <t:1798106400:f>")
+        );
+        // An ordinary reply has a reference too.
+        let d = receive(
+            &mut w,
+            &ForwardInfo,
+            &msg.replace(r#""type":1"#, r#""type":0"#),
+        );
+        assert!(!d.changed);
+    }
+
+    #[test]
+    fn reply_pings() {
+        let mut w = world();
+        let msg = r#"{"content":"x","type":19,"author":{"id":"9"},"mentions":[{"id":"1"}],"referenced_message":{"content":"y","author":{"id":"1"}}}"#;
+        assert!(!receive(&mut w, &AntiPing, msg).changed);
+        w.cfg.plugins.anti_ping.replies = true;
+        let d = receive(&mut w, &AntiPing, msg);
+        assert!(
+            d.payload
+                .at(&["d", "mentions"])
+                .unwrap()
+                .as_list()
+                .is_empty()
         );
     }
 }

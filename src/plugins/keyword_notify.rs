@@ -45,7 +45,25 @@ impl KeywordNotify {
             return None;
         }
         let content = data.str_at(&["content"])?;
-        let kw = matching_keyword(content, o)?;
+        let watched =
+            author_id.is_some_and(|id| o.users.iter().any(|u| u.trim().parse() == Ok(id)));
+        let kw = match matching_keyword(content, o) {
+            Some(kw) => Some(kw),
+            None if watched => None,
+            None => return None,
+        };
+        let who = author_id
+            .map(|id| cx.account.name_of(id))
+            .unwrap_or_else(|| "someone".into());
+        let place = data
+            .id_at(&["channel_id"])
+            .map(|c| cx.account.place_of(c))
+            .unwrap_or_else(|| "a channel".into());
+        let body = format!("{who} in {place}: {}", words::snippet(content, 160));
+        // The cooldown keeps a word from flooding you, not someone you asked to hear from.
+        let Some(kw) = kw.filter(|_| !watched) else {
+            return Some((format!("Message from {who}"), body));
+        };
         let now = Instant::now();
         let cooldown = Duration::from_secs(o.cooldown_secs);
         {
@@ -58,17 +76,7 @@ impl KeywordNotify {
             last.insert(kw.to_lowercase(), now);
             last.retain(|_, t| now.duration_since(*t) < Duration::from_secs(3600));
         }
-        let who = author_id
-            .map(|id| cx.account.name_of(id))
-            .unwrap_or_else(|| "someone".into());
-        let place = data
-            .id_at(&["channel_id"])
-            .map(|c| cx.account.place_of(c))
-            .unwrap_or_else(|| "a channel".into());
-        Some((
-            format!("Keyword: {kw}"),
-            format!("{who} in {place}: {}", words::snippet(content, 160)),
-        ))
+        Some((format!("Keyword: {kw}"), body))
     }
 }
 
@@ -77,8 +85,8 @@ impl Plugin for KeywordNotify {
         Info {
             id: "keyword_notify",
             name: "Keyword Notify",
-            vencord: "KeywordNotify",
-            about: "Send a desktop notification when an incoming message contains one of your keywords.",
+            vencord: "KeywordNotify, MessageNotifier",
+            about: "Notify you about messages with your keywords, or from people you choose.",
             tags: &["notifications", "chat"],
         }
     }
@@ -109,6 +117,7 @@ mod tests {
             ignore_self: true,
             ignore_bots: true,
             cooldown_secs: 60,
+            users: Vec::new(),
         }
     }
 
@@ -156,5 +165,27 @@ mod tests {
             p.notice_for(&w.cx(), &msg("2", false, "another fish"))
                 .is_none()
         );
+    }
+
+    #[test]
+    fn people_you_watch_always_get_through() {
+        let mut w = World::new();
+        w.cfg.plugins.keyword_notify = settings();
+        w.cfg.plugins.keyword_notify.users = vec!["2".into()];
+        w.account.user_id = Some(1);
+        w.account.user_names.insert(2, "Eel".into());
+        let p = KeywordNotify::default();
+        let msg = |author: &str, text: &str| {
+            j(&format!(
+                r#"{{"id":"9","channel_id":"5","content":"{text}","author":{{"id":"{author}"}}}}"#
+            ))
+        };
+        for text in ["no match", "fish", "fish"] {
+            let n = p.notice_for(&w.cx(), &msg("2", text)).unwrap();
+            assert_eq!(n.0, "Message from Eel");
+        }
+        assert!(p.notice_for(&w.cx(), &msg("3", "no match")).is_none());
+        // They didn't use up the cooldown of the word.
+        assert!(p.notice_for(&w.cx(), &msg("3", "fish")).is_some());
     }
 }

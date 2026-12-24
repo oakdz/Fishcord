@@ -109,6 +109,15 @@ plugin_settings! {
         extra_params: Vec<String> = Vec::new(), "Extra parameters to strip", "One per line, for example mc_eid.";
     }
 
+    encrypted_chat: EncryptedChat = false {
+        chats: Vec<String> = Vec::new(), "Encrypted chats", "One per line: the channel or DM ID, a space, and a passphrase. Everyone in the chat needs the same line.";
+    }
+    send_guard: SendGuard = false {
+        words: Vec<String> = Vec::new(), "Never send messages containing", "One word or phrase per line, such as your address.";
+        use_regex: bool = false, "Treat them as regular expressions";
+    }
+    silent_calls: SilentCalls = false {}
+
     // Messages I send
     text_replace: TextReplace = false {
         rules: Vec<String> = Vec::new(), "Replacements", "One per line: brb => be right back";
@@ -133,6 +142,12 @@ plugin_settings! {
         bluesky: String = String::new(), "Host for Bluesky links", "Leave a host empty to keep those links. These sites are run by other people and see what is opened through them.";
     }
     normalize_links: NormalizeLinks = false {}
+    send_timestamps: SendTimestamps = false {}
+    invite_defaults: InviteDefaults = false {
+        expires: String = "never".into(), "New invites expire after";
+        max_uses: u64 = 0, "Uses before an invite stops working (0 for no limit)";
+        temporary: bool = false, "Temporary membership";
+    }
     signature: Signature = false {
         text: String = String::new(), "Text to add";
         small: bool = true, "Use small grey text";
@@ -182,6 +197,9 @@ plugin_settings! {
     }
     hide_edited: HideEdited = false {}
     rickroll_warning: RickrollWarning = false {}
+    tone_indicators: ToneIndicators = false {}
+    decode_base64: DecodeBase64 = false {}
+    forward_info: ForwardInfo = false {}
     no_embeds: NoEmbeds = false {}
     original_images: OriginalImages = false {
         rewrite_gateway: bool = true, "Live messages";
@@ -192,6 +210,7 @@ plugin_settings! {
     // Notifications
     keyword_notify: KeywordNotify = false {
         keywords: Vec<String> = Vec::new(), "Words or phrases to watch for", "One per line.";
+        users: Vec<String> = Vec::new(), "Also notify for every message from these user IDs", "One per line.";
         use_regex: bool = false, "Treat them as regular expressions";
         case_sensitive: bool = false, "Match upper and lower case exactly";
         ignore_self: bool = true, "Skip my own messages";
@@ -210,6 +229,7 @@ plugin_settings! {
     anti_ping: AntiPing = false {
         everyone: bool = true, "Ignore @everyone and @here";
         roles: bool = true, "Ignore role mentions";
+        replies: bool = false, "Ignore pings from replies";
         users: Vec<String> = Vec::new(), "Ignore every mention from these user IDs", "One per line.";
     }
     ignore_calls: IgnoreCalls = false {
@@ -219,7 +239,13 @@ plugin_settings! {
 
     // My status and profile
     game_activity_toggle: GameActivityToggle = false {}
-    auto_dnd: AutoDnd = false {}
+    auto_dnd: AutoDnd = false {
+        in_voice: bool = false, "Also while I'm in a voice channel";
+    }
+    status_rotator: StatusRotator = false {
+        texts: Vec<String> = Vec::new(), "Custom status texts", "One per line, shown in turn.";
+        minutes: u64 = 5, "Minutes between changes";
+    }
     presence_tweaks: PresenceTweaks = false {
         status: String = String::new(), "Force a status";
         hide_spotify: bool = true, "Hide \"Listening to Spotify\"";
@@ -323,7 +349,8 @@ impl Config {
         // config (dotfile managers) instead of replacing the link.
         let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
         let tmp = path.with_extension(format!("toml.{}.tmp", std::process::id()));
-        std::fs::write(&tmp, text)?;
+        // It can hold passphrases (encrypted_chat), so it is for this user only.
+        crate::ca::write_private(&tmp, text.as_bytes())?;
         if let Err(e) = std::fs::rename(&tmp, &path) {
             std::fs::remove_file(&tmp).ok();
             return Err(e).with_context(|| format!("saving {}", path.display()));

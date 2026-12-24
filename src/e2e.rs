@@ -385,6 +385,88 @@ async fn api_requests_and_responses_are_rewritten() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn encrypted_chats_never_reach_discord_in_the_clear() {
+    let mut cfg = config(&["encrypted_chat", "signature", "send_guard"]);
+    cfg.plugins.encrypted_chat.chats = vec!["11 correct horse battery".into()];
+    cfg.plugins.signature.text = "blub".into();
+    cfg.plugins.send_guard.words = vec!["my address".into()];
+    let rig = Rig::new("encrypted", cfg, Discord::default()).await;
+    let mut api = rig.api().await;
+    let path = "/api/v9/channels/11/messages";
+
+    // The client gets its message back readable, though Discord echoes the encrypted one.
+    let (status, _, back) = api
+        .call("POST", path, r#"{"content":"meet at 5","channel_id":"11"}"#)
+        .await;
+    assert_eq!(status, 200);
+    assert_eq!(back.str_at(&["content"]), Some("meet at 5\n-# blub"));
+    let stored = rig.discord.requests.lock().unwrap()[0].1.clone();
+    let stored = stored.str_at(&["content"]).unwrap();
+    assert!(stored.starts_with('🔒') && !stored.contains("meet"));
+
+    // Refused messages stay here, with a reason: too long, on the guard's list, or an upload in a
+    // form that can't be encrypted.
+    let long = format!(r#"{{"content":"{}"}}"#, "x".repeat(1990));
+    for (body, why) in [
+        (long.as_str(), "too long"),
+        (r#"{"content":"My address is"}"#, "Send Guard"),
+    ] {
+        let (status, _, answer) = api.call("POST", path, body).await;
+        assert_eq!(status, 400);
+        assert!(
+            answer.str_at(&["message"]).unwrap().contains(why),
+            "{answer:?}"
+        );
+    }
+    let form = Request::post(path)
+        .header(header::HOST, "discord.com")
+        .header(header::CONTENT_TYPE, "multipart/form-data; boundary=x")
+        .body(full("--x\r\nmeet at 6\r\n--x--"))
+        .unwrap();
+    api.0.ready().await.unwrap();
+    let r = api.0.send_request(form).await.unwrap();
+    assert_eq!(r.status(), 400);
+    r.into_body().collect().await.unwrap();
+    assert_eq!(
+        rig.discord.requests.lock().unwrap().len(),
+        1,
+        "nothing else left"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn joining_voice_changes_the_status() {
+    let mut cfg = config(&["auto_dnd", "game_activity_toggle"]);
+    cfg.plugins.auto_dnd.in_voice = true;
+    let rig = Rig::new("voice", cfg, Discord::default()).await;
+    let mut c = rig
+        .gateway("encoding=etf&compress=zstd-stream", "mine")
+        .await;
+    // The game counts for Do Not Disturb although it is hidden.
+    let sent = c.next().await;
+    let sent = sent.at(&["d", "echo", "d", "presence"]).unwrap();
+    assert_eq!(sent.str_at(&["status"]), Some("dnd"));
+    c.send(r#"{"op":3,"d":{"status":"online","activities":[]}}"#)
+        .await;
+    assert_eq!(
+        c.next().await.str_at(&["d", "echo", "d", "status"]),
+        Some("online")
+    );
+
+    for (channel, status) in [(r#""11""#, "dnd"), ("null", "online")] {
+        c.send(&format!(
+            r#"{{"op":4,"d":{{"guild_id":"10","channel_id":{channel}}}}}"#
+        ))
+        .await;
+        assert_eq!(c.next().await.at(&["d", "echo", "op"]), Some(&Val::Int(4)));
+        assert_eq!(
+            c.next().await.str_at(&["d", "echo", "d", "status"]),
+            Some(status)
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_dropped_connection_does_not_fail_the_next_request() {
     let discord = Discord {
         hang_up: true,

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Fishcord contributors 2026. Portions derived from Ashcord (Copyright (c) 2026 Tjabooo, MIT); see THIRD_PARTY_LICENSES.md.
 
-//! Show badge flags on your own profile that your account does not own (Vencord: BadgeSpoofer, flags part).
+//! Show badge flags on your own profile that your account does not own (Testcord: ClientSideBadges).
 //!
 //! Discord sends your `public_flags` bitmask in READY, USER_UPDATE and `/users/@me` responses, and
 //! the client renders badges straight from it. Replacing that mask changes what your own profile
@@ -38,7 +38,7 @@ impl Plugin for FakeBadges {
         Info {
             id: "fake_badges",
             name: "Fake Badges",
-            vencord: "BadgeSpoofer",
+            vencord: "ClientSideBadges",
             about: "Show custom badge flags on your own profile.",
             tags: &["appearance", "fun"],
         }

@@ -37,9 +37,10 @@ Two launchers are provided for the two Phoenix install layouts:
 On Linux x86_64 the archive also contains libfishcord_gate.so, which opens the
 Phoenix access gate in memory and injects the in-client Fishcord UI settings
 page on supported Phoenix builds. Linux/other platforms keep the network proxy
-and all 17 plugins.
+and all 42 plugins.
 
 First run:  ./fishcord setup     (writes config + CA bundle, trusts the CA)
+Window:     ./fishcord gui       (plugins, settings, setup; Linux and Windows)
 Then:       ./fishcord-normal-phoenix   or   ./fishcord-plugin-phoenix
 Or pick a binary directly:   FISHCORD_CLIENT=/path/to/discord-phoenix ./fishcord launch
 

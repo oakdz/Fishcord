@@ -12,42 +12,163 @@ Everything is decoded into one `Val` type, whether the connection uses JSON or E
 
 ## Shipped plugins
 
-| Id | Upstream | Default | Hooks | Notes |
-| --- | --- | --- | --- | --- |
-| `no_track` | NoTrack | on | request | `POST /science`, `/track`, `/metrics`, `/metrics/v2`, `/error-reporting-proxy/*` → `204`. |
-| `silent_typing` | SilentTyping | off | request | `POST /channels/*/typing` → `204`. |
-| `unindent` | Unindent | off | request | Removes shared indentation inside fenced code blocks of `POST/PATCH /channels/*/messages*`. |
-| `message_logger` | MessageLogger | off | response, dispatch | Caches recent messages (history + live events). `MESSAGE_DELETE` becomes a `MESSAGE_UPDATE` with a `-# 🗑 deleted` line; edits get `-# ✏ was: …` history. Bulk deletes keep every known message. Appends JSONL to `logs/messages.jsonl` (mode `0600`). |
-| `fake_nitro` | FakeNitro | off | request, response, dispatch | Rewrites `<:name:id>` emoji the account can't use in that server into markdown image links; spoofs `premium_type = 2` on READY, USER_UPDATE and `GET /users/@me` when `unlock_pickers` is on and the real tier is 0. |
-| `relationship_notifier` | RelationshipNotifier | off | dispatch | Notifications for unfriend, cancelled/declined friend request, server removal (`GUILD_DELETE`, not `unavailable` outages), group removal. Ignores your own requests. |
-| `game_activity_toggle` | GameActivityToggle | off | send | Strips `type = 0` (Playing) from outbound presence (op 3). |
-| `silent_read` | SilentRead | off | request | Swallows `POST /channels/*/messages/*/ack`, `/read-states/ack-bulk`, `/channels/*/messages/ack` with `204`. |
-| `original_images` | FixImagesQuality | off | response, dispatch | Walks JSON trees and sets `proxy_url = url` whenever `url` is on `cdn.discordapp.com`, `media.discordapp.net` or `images-ext-*.discordapp.net`. Covers attachments and embed media in live messages and REST history. |
-| `clear_urls` | ClearURLs | off | request, response, dispatch | Cleans URLs in sent/edited messages and in received messages/history. Built-in list: `utm_*`, `fbclid`, `gclid`, `dclid`, `gbraid`, `wbraid`, `msclkid`, `twclid`, `ttclid`, `yclid`, `igshid`, `igsh`, `mc_cid`, `mc_eid`, `_hsenc`, `_hsmi`, `hsCtaTracking`, `vero_id`, `vero_conv`, `srsltid`, `mkt_tok`, `oly_anon_id`, `oly_enc_id`, `_openstat`, `rb_clickid`, `s_cid`, `spm`, `scm`, `ref_src`, `ref_url`; YouTube: `si`, `feature`, `pp`, `ab_channel`; Spotify: `si`. Extend with `plugins.clear_urls.extra_params`. |
-| `no_quests` | Questify | off | request, dispatch | `GET /quests/@me` → `{"quests":[]}`; quest writes → `204`; drops `QUEST_*` / `QUESTS_*` gateway events. |
-| `presence_tweaks` | GameActivityToggle / CustomIdle | off | send | `status` overrides online/idle/dnd/invisible; `hide_spotify` (type 2), `hide_watching` (type 3), `hide_custom_status` (type 4). |
-| `keyword_notify` | KeywordNotify | off | dispatch | Substring or regex matching on incoming `MESSAGE_CREATE`, own/bot filtering, per-keyword cooldown, desktop notification with author, place and snippet. |
-| `silent_mentions` | SilentMessageToggle | off | request | Rewrites `allowed_mentions` on message create/edit: removes blocked entries from `parse`, clears `roles`/`users`, sets `replied_user = false`. |
-| `fake_badges` | BadgeSpoofer | off | response, dispatch | Applies a `public_flags` bitmask (OR with real flags by default, or replace) to your own user in READY, USER_UPDATE, `GET /users/@me` and `GET /users/{me}`. |
-| `no_embeds` | NoEmbed | off | response, dispatch | Empties `embeds` arrays in live messages, referenced messages and REST history/pins/search. |
-| `hide_typing` | TypingTweaks | off | dispatch | Drops incoming `TYPING_START`. |
+| Plugin | Does | Counterpart |
+| --- | --- | --- |
+| **Privacy** | | |
+| `no_track` (on by default) | Block Discord's analytics and crash reports. | NoTrack |
+| `silent_typing` | Hide your typing indicator from others. | SilentTyping |
+| `silent_read` | Don't send read receipts when you open a channel or DM. | SilentRead |
+| `strip_invisible` | Remove hidden characters that can track copied text, sent and received. | ZeroWidthSanitizer |
+| `clear_urls` | Strip tracking parameters like utm_source and fbclid from links in messages. | ClearURLs |
+| `anonymise_files` | Give files you upload a neutral name, keeping the extension. | AnonymiseFileNames |
+| **Messages you send** | | |
+| `normalize_links` | Turn canary and PTB message links into normal ones, sent and received. | NormalizeMessageLinks |
+| `unindent` | Strip shared indentation from code blocks you send. | Unindent |
+| `text_replace` | Replace words in messages you send, using your own list. | TextReplace, Abbreviation, ProfanityFilter |
+| `polish_wording` | Fix capitals and missing apostrophes in messages you send. | PolishWording, Grammar, WriteUpperCase |
+| `text_style` | Send messages in small caps, bold, fullwidth, 1337, UwU and other styles. | SmallCaps, BoldText, VaporwaveText, ClapText, SpaceOut, LeetText, TalkInReverse, Annoiler, Nyaaa |
+| `embeddable_links` | Swap X, TikTok and Instagram links you send for versions that play in Discord. | EmbeddedURLs |
+| `signature` | Add a line of your own under every message you send. | Signature, SentFromMyUname |
+| `fake_nitro` | Send any emoji without Nitro as linked images and unlock emoji pickers. | FakeNitro |
+| `silent_messages` | Send messages as @silent, so nobody gets a push notification. | SilentMessageToggle |
+| `silent_mentions` | Keep @everyone, role, user and reply mentions as text without pinging anyone. | SilentMessageToggle |
+| **Messages you receive** | | |
+| `no_blocked_messages` | Drop new messages and typing from people you've blocked, without a trace. | NoBlockedMessages |
+| `hide_typing` | Don't show other people's typing indicators. | TypingTweaks |
+| `message_logger` | Keep deleted messages visible, show edit history and save both to disk. | MessageLogger |
+| `block_keywords` | Hide messages that contain words you choose. | BlockKeywords |
+| `hide_users` | Hide messages and typing from chosen people without blocking them. | ClientSideBlock |
+| `show_spam` | Show messages Discord hides because the sender is a "likely spammer". | ILoveSpam |
+| `reveal_spoilers` | Show spoiler text and files right away. | RevealAllSpoilers |
+| `hide_edited` | Don't show "(edited)" after messages. | NoEditedTimestamp |
+| `rickroll_warning` | Mark links that lead to well-known rickrolls. | AntiRickroll |
+| `content_warning` | Put messages with words you choose behind a spoiler, files included. | ContentWarning, TriggerWarning |
+| **Media** | | |
+| `sticker_blocker` | Hide all stickers, or only the ones you list. | StickerBlocker |
+| `no_embeds` | Remove link embeds from incoming messages and message history. | NoEmbed |
+| `original_images` | Load attachments and embed media at their original quality instead of resized proxies. | FixImagesQuality |
+| **Notifications** | | |
+| `ghost_ping` | Notify you when someone deletes a message that pinged you. | GhostPingAlert |
+| `relationship_notifier` | Notify you when you're unfriended or removed from a server or group. | RelationshipNotifier |
+| `keyword_notify` | Send a desktop notification when an incoming message contains one of your keywords. | KeywordNotify |
+| `ignore_calls` | Don't ring for calls from chosen DMs and groups, or from anyone. | IgnoreCalls |
+| `anti_ping` | Stop @everyone, role mentions or chosen people from pinging you. | AntiPing, SilenceUsers |
+| **Your status** | | |
+| `auto_dnd` | Appear as Do Not Disturb while you're playing a game. | AutoDNDWhilePlaying |
+| `game_activity_toggle` | While on, your status doesn't show the game you're playing. | GameActivityToggle |
+| `presence_tweaks` | Force a status and hide Spotify, custom status or chosen games and apps. | IgnoreActivities, SpotifyActivityToggle |
+| `custom_rpc` | Show an activity of your own on your profile. | CustomRPC |
+| **Appearance** | | |
+| `no_quests` | Hide Discord Quests and stop the client enrolling in or tracking them. | Questify |
+| `fake_badges` | Show custom badge flags on your own profile. | ClientSideBadges |
+| `declutter` | Remove other people's profile themes, decorations, nameplates, name fonts and server tags. | NoProfileThemes, Declutter, JunkCleanup |
+| `clean_channel_names` | Remove emoji and decoration from channel names. Turn it off before renaming channels. | CleanChannelName |
+
+Details that aren't obvious:
+
+- **Order.** Plugins run in the order of `plugins::all()`. Alerts and blocking come before `message_logger`, which turns a deletion into an edit; everything that changes how a message looks comes after it. For what you send, `signature` and `fake_nitro` run last so nothing restyles them.
+- **Length.** If an edit by a plugin would push a message over Discord's limit (2000 characters, 4000 with Nitro), that edit is skipped, so the message still goes out.
+- **Prose only.** `text_replace`, `polish_wording` and `text_style` leave code, links, mentions and emoji alone.
+- **Your own messages** are left alone by `content_warning`, `reveal_spoilers`, `rickroll_warning` and `block_keywords`. A change to them would show up in the edit box and be sent when you edit.
+- **Status.** Presence plugins also change the status sent while connecting, so a hidden game doesn't flash up on every start.
+- `message_logger` appends to `logs/messages.jsonl` (mode `0600`). Bulk deletes keep every known message.
+- `relationship_notifier` ignores things you did yourself, blocking a friend included, and server outages.
+- `embeddable_links` sends your links to sites run by other people. Empty a host to keep those links.
+- `clean_channel_names` changes what you see, not the server. Turn it off before renaming channels, or you may save the cleaned name.
+- `strip_invisible` keeps single joiners and direction marks, which emoji, Hebrew, Arabic, Persian and Hindi need.
 
 ## Settings reference
 
-All settings live in `config.toml` under `[plugins.<id>]` and can be changed with `fishcord config set`. Changes reload every 2 seconds. Presence-affecting plugins (`game_activity_toggle`, `presence_tweaks`) re-send your last presence immediately if the result changed; other gateway plugins apply on the next event or after a reconnect (Ctrl+R in Discord).
+All settings live in `config.toml` under `[plugins.<id>]`. Change them in the window, or with `fishcord config set plugins.<id>.<option> <value>`. Every plugin also has `enabled`.
 
-Most useful fields:
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `anonymise_files.mode` | `"random"` | New name |
+| `anonymise_files.fixed_name` | `"file"` | Name to use when fixed |
+| `clear_urls.clean_outgoing` | `true` | Links I send |
+| `clear_urls.clean_incoming` | `true` | Links I receive |
+| `clear_urls.extra_params` | `[]` | Extra parameters to strip. One per line, for example mc_eid. |
+| `text_replace.rules` | `[]` | Replacements. One per line: brb => be right back |
+| `text_replace.whole_words` | `true` | Only replace whole words |
+| `text_replace.case_sensitive` | `false` | Match upper and lower case exactly |
+| `text_replace.use_regex` | `false` | Treat the left side as a regular expression. Use $1, $2 for groups. |
+| `polish_wording.capitalize` | `true` | Start sentences with a capital |
+| `polish_wording.apostrophes` | `true` | Add missing apostrophes (dont, im) |
+| `polish_wording.period` | `false` | End with a full stop |
+| `text_style.style` | `"smallcaps"` | Style |
+| `embeddable_links.twitter` | `"fxtwitter.com"` | Host for X and Twitter links |
+| `embeddable_links.tiktok` | `"tnktok.com"` | Host for TikTok links |
+| `embeddable_links.instagram` | `"kkinstagram.com"` | Host for Instagram links |
+| `embeddable_links.reddit` | `""` | Host for Reddit links |
+| `embeddable_links.bluesky` | `""` | Host for Bluesky links. Leave a host empty to keep those links. These sites are run by other people and see what is opened through them. |
+| `signature.text` | `""` | Text to add |
+| `signature.small` | `true` | Use small grey text |
+| `silent_messages.dms` | `true` | In direct messages |
+| `silent_messages.servers` | `true` | In servers |
+| `silent_mentions.block_everyone` | `true` | Don't ping @everyone or @here |
+| `silent_mentions.block_roles` | `true` | Don't ping roles |
+| `silent_mentions.block_users` | `true` | Don't ping people I mention |
+| `silent_mentions.block_reply_ping` | `true` | Don't ping the person I reply to |
+| `fake_nitro.unlock_pickers` | `true` | Offer every emoji in the picker |
+| `fake_nitro.emoji_size` | `48` | Emoji size in pixels |
+| `fake_nitro.hyperlinks` | `true` | Send the emoji name as the link text |
+| `message_logger.show_deleted` | `true` | Keep deleted messages visible in the channel. When off, they are only saved to the log. |
+| `message_logger.show_edits` | `true` | Show earlier versions under edited messages |
+| `message_logger.ignore_self` | `true` | Skip my own messages |
+| `message_logger.ignore_bots` | `false` | Skip bots |
+| `message_logger.write_log` | `true` | Save to the message log |
+| `message_logger.cache_size` | `5000` | Messages to remember. A deleted message can only be shown if it was remembered first. |
+| `block_keywords.keywords` | `[]` | Hide messages containing. One word or phrase per line. |
+| `block_keywords.use_regex` | `false` | Treat them as regular expressions |
+| `block_keywords.case_sensitive` | `false` | Match upper and lower case exactly |
+| `block_keywords.ignore_friends` | `true` | Never hide messages from friends |
+| `hide_users.users` | `[]` | User IDs to hide. One per line. They aren't blocked and can't tell. |
+| `content_warning.words` | `[]` | Put messages containing these behind a spoiler. One word or phrase per line. |
+| `sticker_blocker.stickers` | `[]` | Sticker IDs to hide. One per line. Leave empty to hide all stickers. |
+| `original_images.rewrite_gateway` | `true` | Live messages |
+| `original_images.rewrite_rest` | `true` | History, pins and search |
+| `keyword_notify.keywords` | `[]` | Words or phrases to watch for. One per line. |
+| `keyword_notify.use_regex` | `false` | Treat them as regular expressions |
+| `keyword_notify.case_sensitive` | `false` | Match upper and lower case exactly |
+| `keyword_notify.ignore_self` | `true` | Skip my own messages |
+| `keyword_notify.ignore_bots` | `true` | Skip bots |
+| `keyword_notify.cooldown_secs` | `30` | Seconds between notifications for the same word |
+| `ghost_ping.everyone` | `false` | Include @everyone and @here |
+| `relationship_notifier.friends` | `true` | When someone unfriends me |
+| `relationship_notifier.friend_requests` | `true` | When a friend request is cancelled or declined |
+| `relationship_notifier.servers` | `true` | When I'm removed from a server |
+| `relationship_notifier.groups` | `true` | When I'm removed from a group |
+| `anti_ping.everyone` | `true` | Ignore @everyone and @here |
+| `anti_ping.roles` | `true` | Ignore role mentions |
+| `anti_ping.users` | `[]` | Ignore every mention from these user IDs. One per line. |
+| `ignore_calls.all` | `false` | Ignore every call |
+| `ignore_calls.channels` | `[]` | Ignore calls in these DM or group IDs. One per line. |
+| `presence_tweaks.status` | `""` | Force a status |
+| `presence_tweaks.hide_spotify` | `true` | Hide "Listening to Spotify" |
+| `presence_tweaks.hide_custom_status` | `false` | Hide my custom status |
+| `presence_tweaks.hide_watching` | `false` | Hide "Watching" activities |
+| `presence_tweaks.hide_names` | `[]` | Hide these games or apps. One name per line, as Discord shows it. |
+| `custom_rpc.kind` | `"playing"` | Kind of activity |
+| `custom_rpc.name` | `""` | Name |
+| `custom_rpc.details` | `""` | First line |
+| `custom_rpc.state` | `""` | Second line |
+| `custom_rpc.elapsed` | `false` | Show elapsed time |
+| `fake_badges.flags` | `0` | Badges to show. Only you see these. |
+| `fake_badges.keep_real` | `true` | Keep the badges I really have |
+| `declutter.profile_themes` | `true` | Remove profile themes and effects |
+| `declutter.decorations` | `true` | Remove avatar decorations |
+| `declutter.nameplates` | `true` | Remove nameplates |
+| `declutter.name_styles` | `true` | Remove display name fonts and colours |
+| `declutter.server_tags` | `true` | Remove server tags |
+| `no_quests.hide_api` | `true` | Empty the quest list |
+| `no_quests.drop_events` | `true` | Ignore live quest updates |
 
-- `message_logger`: `ignore_self`, `ignore_bots`, `show_edits`, `show_deleted`, `cache_size`, `write_log`.
-- `fake_nitro`: `unlock_pickers`, `emoji_size`, `hyperlinks`.
-- `relationship_notifier`: `friends`, `friend_requests`, `servers`, `groups`.
-- `original_images`: `rewrite_gateway`, `rewrite_rest`.
-- `clear_urls`: `clean_outgoing`, `clean_incoming`, `extra_params` (array of names).
-- `no_quests`: `hide_api`, `drop_events`.
-- `presence_tweaks`: `status` (`""`, `online`, `idle`, `dnd`, `invisible`), `hide_spotify`, `hide_watching`, `hide_custom_status`.
-- `keyword_notify`: `keywords` (array), `use_regex`, `case_sensitive`, `ignore_self`, `ignore_bots`, `cooldown_secs`. Invalid regexes are skipped.
-- `silent_mentions`: `block_everyone` (covers `@here`), `block_roles`, `block_users`, `block_reply_ping`.
-- `fake_badges`: `flags` (integer), `keep_real` (OR with the real mask when true; replace when false).
+Options with a fixed list of values:
+
+- `anonymise_files.mode`: `random`, `timestamp`, `fixed`
+- `text_style.style`: `smallcaps`, `bold`, `fullwidth`, `spaced`, `clap`, `leet`, `reverse`, `spoiler`, `uwu`
+- `presence_tweaks.status`: `""`, `online`, `idle`, `dnd`, `invisible`
+- `custom_rpc.kind`: `playing`, `listening`, `watching`, `competing`
 
 ### `fake_badges` flag values
 
@@ -69,16 +190,23 @@ Combine with OR: `fishcord config set plugins.fake_badges.flags 576` (Bravery + 
 
 ## Writing a plugin
 
-1. Add a settings struct to `src/config.rs` (with `#[serde(default)]` and a manual `Default`), and a field to `Plugins`.
-2. Add `src/plugins/<id>.rs` with `impl Plugin for MyPlugin`.
-3. Register `Box::new(my_plugin::MyPlugin)` in `plugins::all()`.
-4. Add unit tests next to the plugin using `plugins::testing::World` (`dispatch`, `request`, `response`, `observe_response`).
+1. Add its options to `plugin_settings!` in `src/config.rs`: a line each with type, default and label. The window and `config set` pick them up from there.
+2. Write `impl Plugin for MyPlugin` in a file under `src/plugins/`.
+3. Add it to `plugins::all()`, in the right place of the order.
+4. Add tests next to it using `plugins::testing::World` (`dispatch`, `request`, `response`).
 
-Minimal example:
+`src/config.rs`:
 
 ```rust
-use super::{Cx, Info, Plugin, Request};
-use crate::val::Val;
+    shout: Shout = false {
+        only_short: bool = true, "Only messages under 50 characters";
+    }
+```
+
+The plugin:
+
+```rust
+use super::{Cx, Info, Outgoing, Plugin};
 
 pub struct Shout;
 
@@ -89,39 +217,51 @@ impl Plugin for Shout {
             name: "Shout",
             vencord: "-",
             about: "Uppercases everything you send.",
-            tags: &["chat", "fun"],
+            tags: &["sending", "fun"],
         }
     }
-    fn wants_request(&self, method: &str, route: &str) -> bool {
-        super::is_message_write(method, route)
+    fn edits_text(&self) -> bool {
+        true
     }
-    fn on_request(&self, _cx: &mut Cx, req: &mut Request) -> Option<super::Reply> {
-        let body = req.body.as_mut()?;
-        let text = body.str_at(&["content"])?.to_uppercase();
-        body.set("content", Val::Str(text));
-        req.body_changed = true;
-        None
+    fn on_text(&self, cx: &mut Cx, out: &Outgoing) -> Option<String> {
+        let long = out.text.chars().count() >= 50;
+        if long && cx.cfg.plugins.shout.only_short {
+            return None;
+        }
+        Some(out.text.to_uppercase())
     }
 }
 ```
 
+The hooks:
+
+| Hook | Runs for | Return |
+| --- | --- | --- |
+| `on_text` (with `edits_text`) | text of messages you send or edit | the new text, or `None` |
+| `on_message` (with `reads_messages`) | every incoming message, live or loaded, quoted ones included | `true` if you changed it |
+| `on_request` | API requests; with a body if `wants_request` says so | `Some(Reply)` to answer without asking Discord |
+| `on_response` | API answers `wants_response` asks for | set `res.changed` after editing `res.body` |
+| `on_dispatch` | gateway events | set `d.changed`, call `d.rewrite`, push to `d.extra`, or set `d.drop` |
+| `on_send` | what the client sends to the gateway | `true` if you changed it |
+
 Notes:
 
-- `wants_request` / `wants_response` / `uses_gateway` decide whether the proxy parses a body at all; keep them narrow.
-- `on_request` returns `Some(Reply)` to answer locally (`Reply::no_content()` or `Reply::json(val)`).
-- `on_response` takes `&mut Response`; set `res.changed = true` after editing `res.body` (or use `res.replace(status, body)`).
-- `on_dispatch` can set `d.changed`, call `d.rewrite(event, data)`, push follow-up payloads via `d.extra`, or drop the event with `d.drop = true`.
-- `on_send` gets every client → server gateway payload; return `true` only if you changed it.
-- `walks`: `plugins::walk_val` visits every JSON value in a tree, used by `original_images`, `clear_urls` and `no_embeds`.
+- The first tag is the category (`plugins::CATEGORIES`). `about` ends with a full stop.
+- `needs_reload` marks plugins that change what Discord only loads at startup.
+- Keep `wants_request` / `wants_response` narrow: they decide whether a body is read and parsed at all.
+- `Val` helpers: `edit_str`, `clear_list`, `null` change a field and report whether they did. `words::map_kind` rewrites prose without touching code or links. `words::find` matches keyword lists.
+- Payloads can be partial or odd. A test runs every plugin over broken ones; don't `unwrap`.
 - Never log message content, tokens or auth headers.
 
 ## Testing
 
 ```sh
-cargo test            # 56 unit tests: codecs, CA constraints, config, every plugin
+cargo test            # unit tests for every part, plus end-to-end tests through the real proxy
 cargo clippy --all-targets
 fishcord selftest     # live proxy test against discord.com + gateway.discord.gg (no login)
 ```
+
+The end-to-end tests (`src/e2e.rs`) put a stand-in Discord with its own TLS, API and gateway behind the proxy and talk to it as a client would, in every encoding.
 
 `selftest` runs a proxy on a spare port, trusts only Fishcord's CA, fetches `/api/v10/gateway` through it, and round-trips HELLO over every gateway combination: JSON/ETF × zlib-stream/zstd-stream/none.
 

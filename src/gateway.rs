@@ -18,7 +18,9 @@ use lru::LruCache;
 use std::num::NonZeroUsize;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, LazyLock, Mutex};
+use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::time::MissedTickBehavior;
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
@@ -201,6 +203,8 @@ struct Bridge {
     account: AccountRef,
     session: Option<String>,
     presence: Option<Presence>,
+    /// Joining or leaving a voice channel can change what plugins make of the status.
+    voice_changed: bool,
 }
 
 impl Bridge {
@@ -215,6 +219,10 @@ impl Bridge {
             }
         };
         self.app.stats.decoded.fetch_add(1, Ordering::Relaxed);
+        // Names only: `FISHCORD_LOG=fishcord=trace` lists the events for plugin authors.
+        if let Some(t) = payload.str_at(&["t"]) {
+            tracing::trace!("{t} ({} bytes)", plain.len());
+        }
         if payload.str_at(&["t"]) == Some("READY") {
             self.session = payload.str_at(&["d", "session_id"]).map(str::to_string);
             self.remember();
@@ -247,6 +255,7 @@ impl Bridge {
                 .as_ref()
                 .and_then(|s| lock(&SESSIONS).get(s).cloned());
         }
+        self.voice_changed |= v.op() == Some(4);
         let raw = presence_update(&v);
         let changed = self.app.on_send(&self.account, &mut v);
         if let (Some(raw), Some(sent)) = (raw, presence_update(&v)) {
@@ -272,7 +281,7 @@ impl Bridge {
         }
         p.sent = now.clone();
         self.remember();
-        tracing::info!("status sent again after a config change");
+        tracing::debug!("status sent again");
         self.codec.encode(&now).map(Some)
     }
 
@@ -310,7 +319,11 @@ where
         codec,
         session: None,
         presence: None,
+        voice_changed: false,
     };
+    // Some statuses change with time (status_rotator).
+    let mut tick = tokio::time::interval(Duration::from_secs(30));
+    tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
 
     loop {
         tokio::select! {
@@ -327,6 +340,7 @@ where
                 for p in bridge.incoming(plain)? {
                     c_tx.send(frame(codec, Some(&mut deflater), p)?).await?;
                 }
+                continue;
             }
             m = c_rx.next() => {
                 let m = match m {
@@ -346,12 +360,15 @@ where
                     Some(p) => frame(codec, None, p)?,
                     None => m,
                 }).await?;
-            }
-            Ok(()) = reloads.changed() => {
-                if let Some(p) = bridge.refreshed_presence()? {
-                    u_tx.send(frame(codec, None, p)?).await?;
+                if !std::mem::take(&mut bridge.voice_changed) {
+                    continue;
                 }
             }
+            Ok(()) = reloads.changed() => {}
+            _ = tick.tick() => {}
+        }
+        if let Some(p) = bridge.refreshed_presence()? {
+            u_tx.send(frame(codec, None, p)?).await?;
         }
     }
     let _ = c_tx.close().await;

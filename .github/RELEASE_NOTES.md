@@ -1,5 +1,7 @@
 ## Fishcord release
 
+New in 0.6.0: a Mac app, a window for plugins and settings, 25 new plugins (42 in all) and a much faster engine. Full list in the [changelog](https://github.com/oakdz/Fishcord/blob/main/CHANGELOG.md).
+
 Archives are provided for **normal Phoenix** and **plugin Phoenix** on four platforms:
 
 - `fishcord-normal-phoenix-linux-x86_64.tar.gz` / `fishcord-plugin-phoenix-linux-x86_64.tar.gz`

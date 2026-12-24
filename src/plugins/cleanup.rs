@@ -63,7 +63,7 @@ impl Plugin for Declutter {
     }
     fn wants_response(&self, method: &str, route: &str) -> bool {
         method == "GET"
-            && (super::is_message_read(method, route)
+            && (super::returns_messages(method, route)
                 || route.starts_with("/users/")
                 || route.contains("/members"))
     }

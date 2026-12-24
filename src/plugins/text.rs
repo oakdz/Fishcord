@@ -207,6 +207,7 @@ pub const STYLES: &[(&str, &str)] = &[
     ("reverse", "Reversed"),
     ("spoiler", "Every letter a spoiler"),
     ("uwu", "UwU"),
+    ("sparkles", "｡ﾟ☆ Sparkles ☆ﾟ｡"),
 ];
 
 const SMALL_CAPS: [char; 26] = [
@@ -283,7 +284,7 @@ impl Plugin for TextStyle {
         Info {
             id: "text_style",
             name: "Text Style",
-            vencord: "SmallCaps, BoldText, VaporwaveText, ClapText, SpaceOut, LeetText, TalkInReverse, Annoiler, Nyaaa",
+            vencord: "SmallCaps, BoldText, VaporwaveText, AutoVaporwave, ClapText, SpaceOut, LeetText, TalkInReverse, Annoiler, Nyaaa, Silly Kitten, Starify",
             about: "Send messages in small caps, bold, fullwidth, 1337, UwU and other styles.",
             tags: &["sending", "fun"],
         }
@@ -293,9 +294,13 @@ impl Plugin for TextStyle {
     }
     fn on_text(&self, cx: &mut Cx, out: &Outgoing) -> Option<String> {
         // An edited message is styled already; doing it again would reverse or space it twice.
-        let style = &cx.cfg.plugins.text_style.style;
-        out.new
-            .then(|| words::map_kind(out.text, Kind::Prose, |s| styled(style, s)))
+        if !out.new {
+            return None;
+        }
+        Some(match cx.cfg.plugins.text_style.style.as_str() {
+            "sparkles" => format!("｡ﾟ☆ {} ☆ﾟ｡", out.text),
+            style => words::map_kind(out.text, Kind::Prose, |s| styled(style, s)),
+        })
     }
 }
 
@@ -383,6 +388,55 @@ impl Plugin for NormalizeLinks {
     }
     fn on_message(&self, _cx: &mut Cx, msg: &mut Val) -> bool {
         msg.edit_str("content", normalize)
+    }
+}
+
+// ---- times -------------------------------------------------------------------------------------
+
+/// Turn `10:30` in backticks into a time everyone sees in their own zone (Vencord: SendTimestamps).
+pub struct SendTimestamps;
+
+fn timestamp(code: &str) -> Option<String> {
+    static TIME: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^`(\d{1,2}):(\d{2})(?:\s?([AaPp])[Mm])?`$").unwrap());
+    let c = TIME.captures(code)?;
+    let (mut hour, minute): (u32, u32) = (c[1].parse().ok()?, c[2].parse().ok()?);
+    if let Some(half) = c.get(3) {
+        if !(1..=12).contains(&hour) {
+            return None;
+        }
+        hour = hour % 12
+            + if half.as_str().eq_ignore_ascii_case("p") {
+                12
+            } else {
+                0
+            };
+    }
+    let time = chrono::Local::now()
+        .date_naive()
+        .and_hms_opt(hour, minute, 0)?
+        .and_local_timezone(chrono::Local)
+        .earliest()?;
+    Some(format!("<t:{}:t>", time.timestamp()))
+}
+
+impl Plugin for SendTimestamps {
+    fn info(&self) -> Info {
+        Info {
+            id: "send_timestamps",
+            name: "Send Timestamps",
+            vencord: "SendTimestamps",
+            about: "Write `10:30` or `6:15 PM` in backticks and everyone sees it in their own time zone.",
+            tags: &["sending", "utility"],
+        }
+    }
+    fn edits_text(&self) -> bool {
+        true
+    }
+    fn on_text(&self, _cx: &mut Cx, out: &Outgoing) -> Option<String> {
+        Some(words::map_kind(out.text, Kind::Fixed, |s| {
+            timestamp(s).unwrap_or_else(|| s.to_string())
+        }))
     }
 }
 
@@ -521,7 +575,9 @@ mod tests {
             assert_eq!(send(&mut w, &TextStyle, "POST", "hi <@1>"), want);
             assert_eq!(send(&mut w, &TextStyle, "PATCH", "hi <@1>"), "hi <@1>");
         }
-        for (id, _) in STYLES {
+        w.cfg.plugins.text_style.style = "sparkles".into();
+        assert_eq!(send(&mut w, &TextStyle, "POST", "hi"), "｡ﾟ☆ hi ☆ﾟ｡");
+        for (id, _) in STYLES.iter().filter(|s| s.0 != "sparkles") {
             assert_ne!(styled(id, "all aeros no"), "all aeros no", "{id}");
         }
     }
@@ -576,5 +632,25 @@ mod tests {
             "hi\n-# sent from a fish"
         );
         assert_eq!(send(&mut w, &Signature, "PATCH", "hi"), "hi");
+    }
+
+    #[test]
+    fn times_in_backticks_become_timestamps() {
+        let mut w = World::new();
+        let out = send(
+            &mut w,
+            &SendTimestamps,
+            "POST",
+            "at `18:15` or `6:15 PM`, not `99:99` or 18:15",
+        );
+        let stamps: Vec<&str> = out
+            .split_whitespace()
+            .filter(|s| s.starts_with("<t:"))
+            .collect();
+        assert_eq!(stamps.len(), 2, "{out}");
+        assert_eq!(stamps[0], stamps[1].trim_end_matches(','));
+        assert!(out.ends_with("not `99:99` or 18:15"));
+        assert_eq!(timestamp("`13:00 pm`"), None);
+        assert!(timestamp("`12:00 am`").is_some());
     }
 }

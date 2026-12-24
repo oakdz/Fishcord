@@ -22,6 +22,8 @@ pub struct Account {
     /// Discord's relationship types: 1 friend, 2 blocked, 3 and 4 friend requests.
     relationships: HashMap<u64, i64>,
     self_actions: HashMap<String, Instant>,
+    /// Whether this client is in a voice channel.
+    pub in_voice: bool,
 }
 
 fn display_name(u: &Val) -> Option<String> {

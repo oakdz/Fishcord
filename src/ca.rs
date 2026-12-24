@@ -207,7 +207,8 @@ fn pem_to_der(pem: &str) -> Result<CertificateDer<'static>> {
     CertificateDer::from_pem_slice(pem.as_bytes()).context("ca.pem is not a PEM certificate")
 }
 
-fn write_private(path: &Path, data: &[u8]) -> Result<()> {
+/// Write a file only this user can read.
+pub fn write_private(path: &Path, data: &[u8]) -> Result<()> {
     #[cfg(unix)]
     {
         use std::io::Write;

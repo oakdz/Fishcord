@@ -238,14 +238,19 @@ impl App {
     pub fn on_request(&self, account: &AccountRef, req: &mut Request) -> Option<Reply> {
         lock(account).record_request(&req.method, &req.route, req.body.as_ref());
         let mut reply = None;
-        self.each(account, |p, cx| {
-            reply = plugins::request(p, cx, req);
+        for hook in [plugins::request, plugins::before_sending] {
+            self.each(account, |p, cx| {
+                reply = hook(p, cx, req);
+                if reply.is_some() {
+                    let id = p.info().id;
+                    tracing::debug!("{id}: answered {} {} locally", req.method, req.route);
+                }
+                reply.is_none()
+            });
             if reply.is_some() {
-                let id = p.info().id;
-                tracing::debug!("{id}: answered {} {} locally", req.method, req.route);
+                break;
             }
-            reply.is_none()
-        });
+        }
         reply
     }
 
@@ -276,6 +281,10 @@ impl App {
     }
 
     pub fn on_send(&self, account: &AccountRef, payload: &mut Val) -> bool {
+        if payload.op() == Some(4) {
+            let channel = payload.at(&["d", "channel_id"]);
+            lock(account).in_voice = channel.is_some_and(|c| *c != Val::Null);
+        }
         let mut changed = false;
         self.each(account, |p, cx| {
             changed |= p.on_send(cx, payload);

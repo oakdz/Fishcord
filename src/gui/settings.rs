@@ -15,6 +15,8 @@ fn range(key: &str) -> std::ops::RangeInclusive<i64> {
         "cache_size" => 100..=100_000,
         "emoji_size" => 16..=256,
         "cooldown_secs" => 0..=3600,
+        "minutes" => 1..=1440,
+        "max_uses" => 0..=100,
         _ => 0..=i64::MAX,
     }
 }

@@ -35,6 +35,13 @@ fn drop_activities(presence: &mut Val, unwanted: impl Fn(&Val) -> bool) -> bool 
     list.len() != before
 }
 
+fn add_activity(presence: &mut Val, activity: Val) {
+    match presence.get_mut("activities").and_then(Val::as_list_mut) {
+        Some(list) => list.push(activity),
+        None => presence.set("activities", Val::List(vec![activity])),
+    }
+}
+
 fn set_status(presence: &mut Val, status: &str) -> bool {
     if presence.str_at(&["status"]) == Some(status) {
         return false;
@@ -61,7 +68,8 @@ impl Plugin for GameActivityToggle {
     }
 }
 
-/// Do Not Disturb while a game runs (Vencord: AutoDNDWhilePlaying).
+/// Do Not Disturb while a game runs or in voice (Vencord: AutoDNDWhilePlaying; Equicord:
+/// StatusWhileActive).
 pub struct AutoDnd;
 
 impl Plugin for AutoDnd {
@@ -69,17 +77,20 @@ impl Plugin for AutoDnd {
         Info {
             id: "auto_dnd",
             name: "Auto Do Not Disturb",
-            vencord: "AutoDNDWhilePlaying",
-            about: "Appear as Do Not Disturb while you're playing a game.",
+            vencord: "AutoDNDWhilePlaying, StatusWhileActive",
+            about: "Appear as Do Not Disturb while you're playing a game, or in voice.",
             tags: &["status", "utility"],
         }
     }
-    fn on_send(&self, _cx: &mut Cx, payload: &mut Val) -> bool {
+    fn on_send(&self, cx: &mut Cx, payload: &mut Val) -> bool {
+        let talking = cx.cfg.plugins.auto_dnd.in_voice && cx.account.in_voice;
         presence(payload).is_some_and(|p| {
             let playing = p
                 .get("activities")
                 .is_some_and(|l| l.as_list().iter().any(|a| kind(a) == Some(0)));
-            playing && p.str_at(&["status"]) != Some("invisible") && set_status(p, "dnd")
+            (playing || talking)
+                && p.str_at(&["status"]) != Some("invisible")
+                && set_status(p, "dnd")
         })
     }
 }
@@ -127,6 +138,48 @@ impl Plugin for PresenceTweaks {
     }
     fn on_send(&self, cx: &mut Cx, payload: &mut Val) -> bool {
         presence(payload).is_some_and(|p| tweak(p, &cx.cfg.plugins.presence_tweaks))
+    }
+}
+
+/// Custom statuses that take turns (Testcord: AnimatedStatus). The gateway asks for the status
+/// again every half minute, so it changes without the client doing anything.
+pub struct StatusRotator;
+
+fn turn(texts: &[String], minutes: u64, now: u64) -> Option<&str> {
+    let texts: Vec<&str> = texts
+        .iter()
+        .map(|t| t.trim())
+        .filter(|t| !t.is_empty())
+        .collect();
+    let i = (now / (minutes.max(1) * 60)) as usize % texts.len().max(1);
+    texts.get(i).copied()
+}
+
+impl Plugin for StatusRotator {
+    fn info(&self) -> Info {
+        Info {
+            id: "status_rotator",
+            name: "Status Rotator",
+            vencord: "AnimatedStatus",
+            about: "Show several custom statuses in turn.",
+            tags: &["status", "fun"],
+        }
+    }
+    fn on_send(&self, cx: &mut Cx, payload: &mut Val) -> bool {
+        let o = &cx.cfg.plugins.status_rotator;
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        let (Some(text), Some(p)) = (turn(&o.texts, o.minutes, now), presence(payload)) else {
+            return false;
+        };
+        drop_activities(p, |a| kind(a) == Some(4));
+        let mut a = Val::map();
+        a.set("name", Val::Str("Custom Status".into()));
+        a.set("type", Val::Int(4));
+        a.set("state", Val::Str(text.into()));
+        add_activity(p, a);
+        true
     }
 }
 
@@ -191,10 +244,7 @@ impl Plugin for CustomRpc {
         let Some(p) = presence(payload) else {
             return false;
         };
-        match p.get_mut("activities").and_then(Val::as_list_mut) {
-            Some(list) => list.push(a),
-            None => p.set("activities", Val::List(vec![a])),
-        }
+        add_activity(p, a);
         true
     }
 }
@@ -261,6 +311,10 @@ mod tests {
         assert_eq!(p.str_at(&["d", "status"]), Some("dnd"));
         let mut idle = j(r#"{"op":3,"d":{"status":"online","activities":[{"type":2}]}}"#);
         assert!(!AutoDnd.on_send(&mut w.cx(), &mut idle));
+        w.account.in_voice = true;
+        assert!(!AutoDnd.on_send(&mut w.cx(), &mut idle));
+        w.cfg.plugins.auto_dnd.in_voice = true;
+        assert!(AutoDnd.on_send(&mut w.cx(), &mut idle));
     }
 
     #[test]
@@ -283,5 +337,23 @@ mod tests {
         assert_eq!(kind(a), Some(5));
         assert!(a.get("state").is_none());
         assert!(a.at(&["timestamps", "start"]).is_some());
+    }
+
+    #[test]
+    fn statuses_take_turns() {
+        let texts: Vec<String> = ["one", " ", "two"].map(String::from).into();
+        assert_eq!(turn(&texts, 5, 0), Some("one"));
+        assert_eq!(turn(&texts, 5, 299), Some("one"));
+        assert_eq!(turn(&texts, 5, 300), Some("two"));
+        assert_eq!(turn(&texts, 0, 120), Some("one"));
+        assert_eq!(turn(&[], 5, 0), None);
+
+        let mut w = World::new();
+        w.cfg.plugins.status_rotator.texts = vec!["blub".into()];
+        let mut p = j(UPDATE);
+        assert!(StatusRotator.on_send(&mut w.cx(), &mut p));
+        let list = p.at(&["d", "activities"]).unwrap().as_list();
+        assert_eq!(list.len(), 4, "replaces your own custom status");
+        assert_eq!(list[3].str_at(&["state"]), Some("blub"));
     }
 }

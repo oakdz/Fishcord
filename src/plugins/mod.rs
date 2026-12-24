@@ -16,6 +16,7 @@ use crate::val::Val;
 mod alerts;
 mod cleanup;
 mod clear_urls;
+mod encrypted_chat;
 mod fake_badges;
 mod fake_nitro;
 mod filters;
@@ -156,6 +157,16 @@ pub trait Plugin: Send + Sync {
         None
     }
 
+    /// Whether `on_final` should see messages you send or edit.
+    fn checks_final(&self) -> bool {
+        false
+    }
+    /// A message you send or edit, after every other plugin changed it. The body is None if it
+    /// couldn't be read. Answer with `refuse` to keep the message from being sent.
+    fn on_final(&self, _cx: &mut Cx, _req: &mut Request) -> Option<Reply> {
+        None
+    }
+
     /// Whether `on_message` should see incoming messages.
     fn reads_messages(&self) -> bool {
         false
@@ -210,6 +221,7 @@ pub fn choices(id: &str, key: &str) -> Option<&'static [(&'static str, &'static 
         ("anonymise_files", "mode") => outgoing::MODES,
         ("presence_tweaks", "status") => presence::STATUSES,
         ("custom_rpc", "kind") => presence::KINDS,
+        ("invite_defaults", "expires") => outgoing::EXPIRY,
         _ => return None,
     })
 }
@@ -223,7 +235,12 @@ pub fn all() -> Vec<Box<dyn Plugin>> {
         Box::new(silent_typing::SilentTyping),
         Box::new(silent_read::SilentRead),
         Box::new(no_quests::NoQuests),
+        Box::new(outgoing::SilentCalls),
+        // Checks the finished message, so it must come before encryption does the same.
+        Box::new(outgoing::SendGuard),
         Box::new(filters::NoBlockedMessages),
+        // Before anything that looks at the text of incoming messages.
+        Box::new(encrypted_chat::EncryptedChat),
         Box::new(alerts::GhostPing::default()),
         Box::new(relationship_notifier::RelationshipNotifier),
         Box::new(keyword_notify::KeywordNotify::default()),
@@ -239,6 +256,9 @@ pub fn all() -> Vec<Box<dyn Plugin>> {
         Box::new(filters::StickerBlocker),
         Box::new(filters::HideEdited),
         Box::new(filters::RickrollWarning),
+        Box::new(filters::ToneIndicators),
+        Box::new(filters::DecodeBase64),
+        Box::new(filters::ForwardInfo),
         Box::new(no_embeds::NoEmbeds),
         Box::new(original_images::OriginalImages),
         // Both directions, then outgoing text. The signature and emoji links go last so nothing
@@ -248,6 +268,7 @@ pub fn all() -> Vec<Box<dyn Plugin>> {
         Box::new(text::NormalizeLinks),
         Box::new(filters::ContentWarning),
         Box::new(unindent::Unindent),
+        Box::new(text::SendTimestamps),
         Box::new(text::TextReplace),
         Box::new(text::PolishWording),
         Box::new(text::TextStyle),
@@ -257,10 +278,12 @@ pub fn all() -> Vec<Box<dyn Plugin>> {
         Box::new(outgoing::SilentMessages),
         Box::new(silent_mentions::SilentMentions),
         Box::new(outgoing::AnonymiseFiles),
+        Box::new(outgoing::InviteDefaults),
         // Presence: see the game before hiding it, then add the custom activity.
         Box::new(presence::AutoDnd),
         Box::new(presence::GameActivityToggle),
         Box::new(presence::PresenceTweaks),
+        Box::new(presence::StatusRotator),
         Box::new(presence::CustomRpc),
         // Profiles and lists.
         Box::new(fake_badges::FakeBadges),
@@ -276,7 +299,7 @@ pub fn wants_request(p: &dyn Plugin, method: &str, route: &str) -> bool {
 }
 
 pub fn wants_response(p: &dyn Plugin, method: &str, route: &str) -> bool {
-    (p.reads_messages() && is_message_read(method, route)) || p.wants_response(method, route)
+    (p.reads_messages() && returns_messages(method, route)) || p.wants_response(method, route)
 }
 
 pub fn request(p: &dyn Plugin, cx: &mut Cx, req: &mut Request) -> Option<Reply> {
@@ -284,6 +307,13 @@ pub fn request(p: &dyn Plugin, cx: &mut Cx, req: &mut Request) -> Option<Reply> 
         edit_text(p, cx, req);
     }
     p.on_request(cx, req)
+}
+
+/// The last look at a message before it leaves, when every plugin has had its turn.
+pub fn before_sending(p: &dyn Plugin, cx: &mut Cx, req: &mut Request) -> Option<Reply> {
+    is_message_write(&req.method, &req.route)
+        .then(|| p.on_final(cx, req))
+        .flatten()
 }
 
 fn edit_text(p: &dyn Plugin, cx: &mut Cx, req: &mut Request) -> Option<()> {
@@ -297,11 +327,7 @@ fn edit_text(p: &dyn Plugin, cx: &mut Cx, req: &mut Request) -> Option<()> {
     };
     let edited = p.on_text(cx, &out)?;
     // Discord refuses messages over the limit; sending yours unedited beats losing it.
-    let limit = if cx.account.premium_type == 2 {
-        4000
-    } else {
-        2000
-    };
+    let limit = message_limit(cx.account);
     let len = edited.chars().count();
     if edited == text || edited.trim().is_empty() || len > limit.max(text.chars().count()) {
         return None;
@@ -312,7 +338,7 @@ fn edit_text(p: &dyn Plugin, cx: &mut Cx, req: &mut Request) -> Option<()> {
 }
 
 pub fn response(p: &dyn Plugin, cx: &mut Cx, req: &Request, res: &mut Response) {
-    if p.reads_messages() && is_message_read(&req.method, &req.route) {
+    if p.reads_messages() && returns_messages(&req.method, &req.route) {
         res.changed |= each_message(&mut res.body, &mut |m| p.on_message(cx, m));
     }
     p.on_response(cx, req, res);
@@ -385,10 +411,38 @@ pub fn is_message_write(method: &str, route: &str) -> bool {
     )
 }
 
-/// History, pins, search results and single messages.
-pub fn is_message_read(method: &str, route: &str) -> bool {
-    method == "GET"
-        && (route.contains("/messages") || route.ends_with("/pins") || route.contains("/search"))
+/// Routes whose answers hold messages: history, pins, search, single messages, and the copy of a
+/// message Discord sends back when you post or edit it.
+pub fn returns_messages(method: &str, route: &str) -> bool {
+    match method {
+        "GET" => {
+            route.contains("/messages") || route.ends_with("/pins") || route.contains("/search")
+        }
+        _ => is_message_write(method, route),
+    }
+}
+
+/// Refuse to send something, and say why: Discord itself only shows that sending failed.
+pub fn refuse(why: &str) -> Reply {
+    if !cfg!(test) {
+        crate::notify::desktop("Message not sent", why);
+    }
+    let mut body = Val::map();
+    body.set("code", Val::Int(0));
+    body.set("message", Val::Str(format!("Fishcord: {why}")));
+    Reply {
+        status: 400,
+        body: Some(body),
+    }
+}
+
+/// The most characters a message can have.
+fn message_limit(account: &Account) -> usize {
+    if account.premium_type == 2 {
+        4000
+    } else {
+        2000
+    }
 }
 
 /// Pass every JSON value in a tree to `f`, bottom-up free: `f` can replace or edit each value.
@@ -480,7 +534,8 @@ pub mod testing {
                 body: Some(j(body)),
                 body_changed: false,
             };
-            let reply = super::request(p, &mut self.cx(), &mut req);
+            let reply = super::request(p, &mut self.cx(), &mut req)
+                .or_else(|| super::before_sending(p, &mut self.cx(), &mut req));
             (reply, req)
         }
         pub fn response(

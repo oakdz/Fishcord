@@ -3,7 +3,9 @@
 
 //! Plugins that change how a message or file is sent rather than what it says.
 
-use super::{Cx, Info, Plugin, Reply, Request, is_message_write, message_route_channel};
+use super::{
+    Cx, Info, Plugin, Reply, Request, is_message_write, message_route_channel, refuse, words,
+};
 use crate::val::Val;
 use std::hash::{BuildHasher, Hasher};
 
@@ -127,6 +129,116 @@ impl Plugin for AnonymiseFiles {
     }
 }
 
+/// Never send certain words (Testcord: CustomSendWarnings).
+pub struct SendGuard;
+
+impl Plugin for SendGuard {
+    fn info(&self) -> Info {
+        Info {
+            id: "send_guard",
+            name: "Send Guard",
+            vencord: "CustomSendWarnings",
+            about: "Stop messages that contain things you never want to send, like your address.",
+            tags: &["privacy", "sending"],
+        }
+    }
+    fn checks_final(&self) -> bool {
+        true
+    }
+    fn on_final(&self, cx: &mut Cx, req: &mut Request) -> Option<Reply> {
+        let o = &cx.cfg.plugins.send_guard;
+        let text = req.body.as_ref()?.str_at(&["content"])?;
+        let word = words::find(&o.words, o.use_regex, false, text)?;
+        Some(refuse(&format!(
+            "it contains {word:?}, which is on your Send Guard list."
+        )))
+    }
+}
+
+/// Start calls without ringing anyone (Testcord: SilentCall).
+pub struct SilentCalls;
+
+impl Plugin for SilentCalls {
+    fn info(&self) -> Info {
+        Info {
+            id: "silent_calls",
+            name: "Silent Calls",
+            vencord: "SilentCall",
+            about: "Start calls in DMs and groups without ringing anyone.",
+            tags: &["privacy", "utility"],
+        }
+    }
+    fn on_request(&self, _cx: &mut Cx, req: &mut Request) -> Option<Reply> {
+        let seg: Vec<&str> = req.route.trim_matches('/').split('/').collect();
+        (req.method == "POST" && matches!(seg.as_slice(), ["channels", _, "call", "ring"]))
+            .then(Reply::no_content)
+    }
+}
+
+/// Your own defaults for new invites (Equicord: InviteDefaults).
+pub struct InviteDefaults;
+
+pub const EXPIRY: &[(&str, &str)] = &[
+    ("never", "Never"),
+    ("30m", "30 minutes"),
+    ("1h", "1 hour"),
+    ("6h", "6 hours"),
+    ("12h", "12 hours"),
+    ("1d", "1 day"),
+    ("7d", "7 days"),
+];
+
+fn seconds(expires: &str) -> i64 {
+    match expires {
+        "30m" => 1800,
+        "1h" => 3600,
+        "6h" => 6 * 3600,
+        "12h" => 12 * 3600,
+        "1d" => 86_400,
+        "7d" => 7 * 86_400,
+        _ => 0,
+    }
+}
+
+fn makes_invite(method: &str, route: &str) -> bool {
+    let seg: Vec<&str> = route.trim_matches('/').split('/').collect();
+    method == "POST" && matches!(seg.as_slice(), ["channels", _, "invites"])
+}
+
+impl Plugin for InviteDefaults {
+    fn info(&self) -> Info {
+        Info {
+            id: "invite_defaults",
+            name: "Invite Defaults",
+            vencord: "InviteDefaults",
+            about: "Choose how long new server invites last, instead of Discord's 7 days.",
+            tags: &["sending", "servers"],
+        }
+    }
+    fn wants_request(&self, method: &str, route: &str) -> bool {
+        makes_invite(method, route)
+    }
+    fn on_request(&self, cx: &mut Cx, req: &mut Request) -> Option<Reply> {
+        if !makes_invite(&req.method, &req.route) {
+            return None;
+        }
+        let o = &cx.cfg.plugins.invite_defaults;
+        let body = req.body.as_mut().filter(|b| matches!(b, Val::Map(_)))?;
+        let number = |key: &str| body.get(key).and_then(Val::as_i64);
+        // Anything else was picked in the invite dialog, and that wins.
+        let untouched = matches!(number("max_age"), None | Some(604_800))
+            && matches!(number("max_uses"), None | Some(0))
+            && body.get("temporary") != Some(&Val::Bool(true));
+        if untouched {
+            body.set("max_age", Val::Int(seconds(&o.expires)));
+            body.set("max_uses", Val::Int(o.max_uses.min(100) as i64));
+            body.set("temporary", Val::Bool(o.temporary));
+            req.body_changed = true;
+        }
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -179,5 +291,55 @@ mod tests {
             r#"{"content":"","attachments":[{"id":"0","filename":"home.png"}]}"#,
         );
         assert!(req.body_changed);
+    }
+
+    #[test]
+    fn guard_stops_messages() {
+        let mut w = World::new();
+        w.cfg.plugins.send_guard.words = vec!["Coral Street 5".into()];
+        let bad = r#"{"content":"come to coral street 5"}"#;
+        for (method, route) in [
+            ("POST", "/channels/9/messages"),
+            ("PATCH", "/channels/9/messages/1"),
+        ] {
+            let (reply, _) = w.request(&SendGuard, method, route, bad);
+            assert_eq!(reply.unwrap().status, 400);
+        }
+        let (reply, _) = w.request(
+            &SendGuard,
+            "POST",
+            "/channels/9/messages",
+            r#"{"content":"hi"}"#,
+        );
+        assert!(reply.is_none());
+    }
+
+    #[test]
+    fn calls_do_not_ring() {
+        let mut w = World::new();
+        let (reply, _) = w.request(&SilentCalls, "POST", "/channels/9/call/ring", "{}");
+        assert_eq!(reply.unwrap().status, 204);
+        let (reply, _) = w.request(&SilentCalls, "POST", "/channels/9/call/stop-ringing", "{}");
+        assert!(reply.is_none());
+    }
+
+    #[test]
+    fn invites_use_your_defaults_unless_you_picked_something() {
+        let mut w = World::new();
+        w.cfg.plugins.invite_defaults.expires = "1d".into();
+        w.cfg.plugins.invite_defaults.max_uses = 5;
+        let age = |body: &str, w: &mut World| {
+            let (_, req) = w.request(&InviteDefaults, "POST", "/channels/9/invites", body);
+            req.body.unwrap().get("max_age").and_then(Val::as_i64)
+        };
+        assert_eq!(
+            age(r#"{"max_age":604800,"max_uses":0}"#, &mut w),
+            Some(86_400)
+        );
+        assert_eq!(age("{}", &mut w), Some(86_400));
+        assert_eq!(age(r#"{"max_age":1800,"max_uses":0}"#, &mut w), Some(1800));
+        for (id, _) in EXPIRY {
+            assert_eq!(seconds(id) == 0, *id == "never");
+        }
     }
 }

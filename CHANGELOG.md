@@ -1,14 +1,42 @@
 # Changelog
 
-## 0.6.0 — macOS and a window
+## 0.6.0 — macOS, a window, 25 new plugins, new engine
 
-- New window (`fishcord gui`) on Linux, macOS and Windows: plugin switches and options, saved messages, certificate trust, launching Discord, start at login.
-- macOS: `Fishcord.app` (universal), a menu bar icon (`fishcord tray`), a launchd agent (`fishcord service`), notifications, and Discord lookup in Applications, including `.app` paths. The access gate opener and in-client page remain Linux only.
-- macOS trust is now limited to TLS, and `untrust` also removes the trust settings.
+**macOS**
+
+- `Fishcord.app` (Apple silicon and Intel), a menu bar icon, a launchd agent (`fishcord service`), notifications, and Discord lookup in Applications, including `.app` paths.
+- Discord is started through LaunchServices, so it keeps its own microphone, camera and screen recording permissions.
+- Certificate trust is limited to TLS. The access gate opener and in-client page remain Linux only.
+
+**Window**
+
+- `fishcord gui` on Linux, macOS and Windows: plugins by category with all their options, saved messages, certificate trust, launching Discord, start at login. Shows Hebrew, Arabic and CJK text correctly.
+- The Linux app menu entry opens the window (login still starts the tray); run `fishcord desktop install` again to update it.
+
+**Plugins**
+
+- 25 new ones, most after Testcord, Equicord and Vencord: `text_replace`, `polish_wording`, `text_style`, `embeddable_links`, `normalize_links`, `signature`, `silent_messages`, `anonymise_files`, `strip_invisible`, `block_keywords`, `hide_users`, `no_blocked_messages`, `show_spam`, `content_warning`, `reveal_spoilers`, `sticker_blocker`, `hide_edited`, `rickroll_warning`, `anti_ping`, `ghost_ping`, `ignore_calls`, `auto_dnd`, `custom_rpc`, `declutter`, `clean_channel_names`. See docs/TESTCORD.md.
+- `presence_tweaks` can hide games and apps by name.
+
+**Engine**
+
+- About 20 times less work per message: the active plugins are worked out once per config change (before, the whole config was turned into JSON for every plugin on every event), and payloads are read without an intermediate copy.
+- Several accounts or clients can use one Fishcord without mixing up servers, friends and emoji.
+- The first payload of very large accounts (over 16 MiB) no longer breaks the connection.
+- A connection Discord closed while idle no longer fails the next request.
+- `fishcord launch` uses a service or tray that is already running instead of failing. New: `fishcord stop`.
+
+**Fixes**
+
 - Security: the local control API refuses requests from web pages. Before this, any website you visited could switch plugins on or off.
+- Presence plugins now apply while connecting. Before, a hidden game or forced status showed until the first status change.
+- `setup` imports from Vencord only the first time, and importing never switches a plugin off.
+- Blocking a friend yourself is no longer reported as being unfriended.
+- With `ignore_self` off, `message_logger` no longer lets its own notes be sent when you edit a message.
+- An outdated certificate with the same name is no longer reported as trusted, `untrust` removes every copy, and a Discord that refuses the certificate is reported.
+- `clear_urls` recognises sites in links that contain a user name.
 - `config.toml` is saved atomically, and a switch flipped in Discord no longer undoes a change saved elsewhere in the last two seconds.
 - New `client` setting: which Discord to launch when it isn't found automatically.
-- The Linux app menu entry opens the window (login still starts the tray); run `fishcord desktop install` again to update it.
 
 ## 0.5.2 — plain HTTP proxy + clean link opener
 
