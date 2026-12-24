@@ -6,12 +6,13 @@
 //! It edits `config.toml`, which a running proxy re-reads by itself, so it works the same whether
 //! this window hosts the proxy or a service or tray icon does.
 
-mod log;
+mod bidi;
 mod settings;
 mod theme;
 
 use crate::config::{Config, Paths};
 use crate::host::{self, Host, State};
+use crate::message_log::Log;
 use crate::{ca, icon, launch, plugins, trust, vencord};
 use anyhow::{Context as _, Result, anyhow};
 use eframe::egui::{self, Align, Layout, RichText, Ui, ViewportCommand, vec2};
@@ -73,20 +74,28 @@ enum Filter {
     Off,
 }
 
+/// What happened to a plugin's card in this frame.
+enum Edit {
+    None,
+    Switched,
+    Option,
+}
+
 /// Results of work done off the UI thread.
 enum Done {
     Toast(Result<String, String>),
     Launched(Arc<AtomicBool>),
     DiscordOpen,
+    /// The background copy is gone; serve from this window.
+    TakeOver,
     Trusted(bool),
 }
 
 struct PluginRow {
-    id: &'static str,
-    name: &'static str,
-    about: &'static str,
-    upstream: &'static str,
-    tags: &'static [&'static str],
+    info: plugins::Info,
+    /// Everything the search looks at, in lower case.
+    haystack: String,
+    needs_reload: bool,
 }
 
 struct Window {
@@ -99,7 +108,9 @@ struct Window {
     page: Page,
     search: String,
     filter: Filter,
-    log: log::Log,
+    /// A tag from `plugins::CATEGORIES`, or None for all.
+    category: Option<&'static str>,
+    log: Log,
     trusted: Option<bool>,
     autostart: bool,
     /// False once the Discord we started has quit.
@@ -162,6 +173,24 @@ fn start_discord(paths: &Paths, cfg: &Config) -> Result<Arc<AtomicBool>> {
     }
 }
 
+fn look(size: f32, color: egui::Color32) -> bidi::Look {
+    bidi::Look {
+        size,
+        color,
+        strike: false,
+    }
+}
+
+/// A page's scrolling part, with room for the floating scroll bar beside the cards.
+fn scroll(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
+    egui::ScrollArea::vertical()
+        .auto_shrink(false)
+        .show(ui, |ui| {
+            ui.set_max_width(ui.available_width() - 12.0);
+            add(ui);
+        });
+}
+
 fn dialog(name: &str, ctx: &egui::Context) -> egui::Modal {
     egui::Modal::new(egui::Id::unique(name))
         .frame(egui::Frame::window(&ctx.global_style()).inner_margin(20))
@@ -176,13 +205,12 @@ impl Window {
             rows: plugins::all()
                 .iter()
                 .map(|p| {
-                    let i = p.info();
+                    let info = p.info();
+                    let words = [info.name, info.id, info.about, info.vencord, info.tags[0]];
                     PluginRow {
-                        id: i.id,
-                        name: i.name,
-                        about: i.about,
-                        upstream: i.vencord,
-                        tags: i.tags,
+                        haystack: words.join(" ").to_lowercase(),
+                        needs_reload: p.needs_reload(),
+                        info,
                     }
                 })
                 .collect(),
@@ -193,7 +221,8 @@ impl Window {
             page: Page::Plugins,
             search: String::new(),
             filter: Filter::All,
-            log: log::Log::default(),
+            category: None,
+            log: Log::default(),
             trusted: None,
             autostart: autostart(),
             discord: None,
@@ -220,8 +249,14 @@ impl Window {
         });
     }
 
+    fn start_host(&mut self, ctx: &egui::Context) {
+        let ctx = ctx.clone();
+        self.host = Host::start(self.paths.clone(), move || ctx.request_repaint());
+    }
+
     fn check_trust(&self, ctx: &egui::Context) {
-        self.spawn(ctx, || Done::Trusted(trust::is_trusted()));
+        let ca = self.paths.data.join("ca.pem");
+        self.spawn(ctx, move || Done::Trusted(trust::is_trusted(&ca)));
     }
 
     fn say(&mut self, what: Result<String, String>) {
@@ -276,7 +311,7 @@ impl Window {
                 }
             };
             let result = go().map(str::to_string).map_err(|e| format!("{e:#}"));
-            let _ = tx.send(Done::Trusted(trust::is_trusted()));
+            let _ = tx.send(Done::Trusted(trust::is_trusted(&paths.data.join("ca.pem"))));
             Done::Toast(result)
         });
     }
@@ -301,6 +336,10 @@ impl Window {
         while let Ok(done) = self.rx.try_recv() {
             match done {
                 Done::Trusted(t) => self.trusted = Some(t),
+                Done::TakeOver => {
+                    self.busy = None;
+                    self.start_host(ctx);
+                }
                 Done::DiscordOpen => {
                     self.busy = None;
                     self.ask_restart = true;
@@ -408,7 +447,8 @@ impl Window {
         let (color, title, detail) = match &state {
             State::Starting => (MUTED, "Starting", String::new()),
             State::Hosted(app) => {
-                let account = app.account.lock().unwrap();
+                let account = app.latest_account();
+                let account = crate::app::lock(&account);
                 let who = match account.user_id {
                     Some(id) => format!("Signed in as {}", account.name_of(id)),
                     None => "Waiting for Discord".into(),
@@ -421,11 +461,10 @@ impl Window {
         };
         // Bottom-up layout: the detail line comes first.
         if matches!(state, State::Failed(_) | State::Stopped) && ui.button("Try again").clicked() {
-            let ctx = ui.ctx().clone();
-            self.host = Host::start(self.paths.clone(), move || ctx.request_repaint());
+            self.start_host(ui.ctx());
         }
         if !detail.is_empty() {
-            ui.add(egui::Label::new(small(detail)).wrap());
+            bidi::label(ui, &detail, look(12.5, MUTED));
         }
         ui.horizontal(|ui| {
             theme::dot(ui, color);
@@ -459,17 +498,86 @@ impl Window {
         let on = self
             .rows
             .iter()
-            .filter(|r| self.cfg.plugin_enabled(r.id) == Some(true))
+            .filter(|r| self.cfg.plugin_enabled(r.info.id) == Some(true))
             .count();
         let detail = format!("{on} of {} on. Changes apply right away.", self.rows.len());
         self.header(ui, "Plugins", &detail);
-        ui.horizontal(|ui| {
+        self.plugin_filters(ui);
+        ui.add_space(4.0);
+
+        let mut shown = 0;
+        let mut switched = None;
+        let mut edited = false;
+        scroll(ui, |ui| {
+            for (tag, title) in plugins::CATEGORIES {
+                let rows: Vec<usize> = (0..self.rows.len())
+                    .filter(|i| self.rows[*i].info.tags[0] == *tag && self.wanted(*i))
+                    .collect();
+                if rows.is_empty() {
+                    continue;
+                }
+                if shown > 0 {
+                    ui.add_space(12.0);
+                }
+                shown += rows.len();
+                ui.label(muted(*title));
+                for i in rows {
+                    match self.plugin_card(ui, i) {
+                        Edit::None => {}
+                        Edit::Switched => switched = Some(i),
+                        Edit::Option => edited = true,
+                    }
+                }
+            }
+            if shown == 0 {
+                ui.add_space(40.0);
+                ui.vertical_centered(|ui| {
+                    ui.label(muted("No plugins match."));
+                    if ui.button("Show all plugins").clicked() {
+                        self.search.clear();
+                        self.filter = Filter::All;
+                        self.category = None;
+                    }
+                });
+            }
+        });
+        if let Some(i) = switched {
+            self.save();
+            if self.rows[i].needs_reload {
+                self.say(Ok(format!(
+                    "Press {} in Discord to see it everywhere",
+                    plugins::RELOAD_KEYS
+                )));
+            }
+        } else if edited {
+            self.unsaved = Some(Instant::now());
+        }
+    }
+
+    fn plugin_filters(&mut self, ui: &mut Ui) {
+        ui.horizontal_wrapped(|ui| {
             ui.add(
                 egui::TextEdit::singleline(&mut self.search)
                     .hint_text("Search plugins")
                     .margin(egui::Margin::symmetric(10, 7))
-                    .desired_width(260.0),
+                    .desired_width(220.0),
             );
+            let title = |tag: Option<&str>| {
+                plugins::CATEGORIES
+                    .iter()
+                    .find(|(t, _)| Some(*t) == tag)
+                    .map_or("All categories", |(_, title)| title)
+            };
+            egui::ComboBox::from_id_salt("category")
+                .selected_text(title(self.category))
+                .width(180.0)
+                .height(400.0)
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut self.category, None, title(None));
+                    for (tag, name) in plugins::CATEGORIES {
+                        ui.selectable_value(&mut self.category, Some(*tag), *name);
+                    }
+                });
             for (f, label) in [
                 (Filter::All, "All"),
                 (Filter::On, "On"),
@@ -478,82 +586,64 @@ impl Window {
                 ui.selectable_value(&mut self.filter, f, label);
             }
         });
-        ui.add_space(4.0);
+    }
 
-        let needle = self.search.trim().to_lowercase();
-        let mut changed_now = false;
-        let mut changed_soon = false;
-        let mut shown = 0;
-        egui::ScrollArea::vertical()
-            .auto_shrink(false)
-            .show(ui, |ui| {
-                for row in &self.rows {
-                    let mut on = self.cfg.plugin_enabled(row.id).unwrap_or(false);
-                    let wanted = match self.filter {
-                        Filter::All => true,
-                        Filter::On => on,
-                        Filter::Off => !on,
-                    };
-                    let text = [row.name, row.id, row.about, row.upstream]
-                        .join(" ")
-                        .to_lowercase();
-                    if !wanted || !(text.contains(&needle) || row.tags.iter().any(|t| *t == needle))
-                    {
-                        continue;
-                    }
-                    shown += 1;
-                    ui.push_id(row.id, |ui| {
-                        theme::card(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                let text_width = ui.available_width() - 64.0;
-                                ui.vertical(|ui| {
-                                    ui.set_width(text_width);
-                                    ui.spacing_mut().item_spacing.y = 3.0;
-                                    ui.label(RichText::new(row.name).size(16.0).strong());
-                                    ui.add(egui::Label::new(muted(row.about)).wrap());
-                                });
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    if switch(ui, &mut on, row.name).changed()
-                                        && self.cfg.set_plugin(row.id, on).is_ok()
-                                    {
-                                        changed_now = true;
-                                    }
-                                });
-                            });
-                            if settings::has_options(&self.cfg, row.id) {
-                                egui::CollapsingHeader::new(muted("Options"))
-                                    .id_salt("options")
-                                    .show(ui, |ui| {
-                                        changed_soon |= settings::show(ui, &mut self.cfg, row.id);
-                                    });
-                            }
-                        });
+    /// Whether the search and filters keep this plugin.
+    fn wanted(&self, row: usize) -> bool {
+        let row = &self.rows[row];
+        let on = self.cfg.plugin_enabled(row.info.id) == Some(true);
+        let state = match self.filter {
+            Filter::All => true,
+            Filter::On => on,
+            Filter::Off => !on,
+        };
+        state
+            && self.category.is_none_or(|c| c == row.info.tags[0])
+            && self
+                .search
+                .to_lowercase()
+                .split_whitespace()
+                .all(|word| row.haystack.contains(word))
+    }
+
+    fn plugin_card(&mut self, ui: &mut Ui, row: usize) -> Edit {
+        let info = &self.rows[row].info;
+        let mut on = self.cfg.plugin_enabled(info.id) == Some(true);
+        let mut edit = Edit::None;
+        ui.push_id(info.id, |ui| {
+            theme::card(ui, |ui| {
+                ui.horizontal(|ui| {
+                    let text_width = ui.available_width() - 64.0;
+                    ui.vertical(|ui| {
+                        ui.set_width(text_width);
+                        ui.spacing_mut().item_spacing.y = 3.0;
+                        ui.label(RichText::new(info.name).size(16.0).strong());
+                        ui.add(egui::Label::new(muted(info.about)).wrap());
                     });
-                }
-                if shown == 0 {
-                    ui.add_space(40.0);
-                    ui.vertical_centered(|ui| {
-                        ui.label(muted("No plugins match."));
-                        if ui.button("Show all plugins").clicked() {
-                            self.search.clear();
-                            self.filter = Filter::All;
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if switch(ui, &mut on, info.name).changed()
+                            && self.cfg.set_plugin(info.id, on).is_ok()
+                        {
+                            edit = Edit::Switched;
                         }
                     });
+                });
+                if settings::has_options(&self.cfg, info.id) {
+                    egui::CollapsingHeader::new(muted("Options"))
+                        .id_salt("options")
+                        .show(ui, |ui| {
+                            if settings::show(ui, &mut self.cfg, info.id) {
+                                edit = Edit::Option;
+                            }
+                        });
                 }
             });
-        if changed_now {
-            self.save();
-        } else if changed_soon {
-            self.unsaved = Some(Instant::now());
-        }
+        });
+        edit
     }
 
     fn messages_page(&mut self, ui: &mut Ui) {
-        self.header(
-            ui,
-            "Messages",
-            "Deleted and edited messages, newest first. Times are UTC.",
-        );
+        self.header(ui, "Messages", "Deleted and edited messages, newest first.");
         if self.log.entries.is_empty() {
             let logger = &self.cfg.plugins.message_logger;
             let on = logger.enabled && logger.write_log;
@@ -574,73 +664,72 @@ impl Window {
             });
             return;
         }
-        egui::ScrollArea::vertical()
-            .auto_shrink(false)
-            .show(ui, |ui| {
-                for e in self.log.entries.iter().take(300) {
-                    theme::card(ui, |ui| {
-                        ui.spacing_mut().item_spacing.y = 4.0;
-                        ui.horizontal_wrapped(|ui| {
-                            ui.label(RichText::new(&e.author).strong());
-                            ui.label(small(format!("{}  {}", e.place, e.time)));
-                            let (word, color) = if e.edited {
-                                ("Edited", MUTED)
-                            } else {
-                                ("Deleted", BAD)
-                            };
-                            ui.label(RichText::new(word).small().color(color));
-                        });
-                        let line = |ui: &mut Ui, text: RichText| {
-                            ui.add(egui::Label::new(text).wrap().selectable(true));
+        scroll(ui, |ui| {
+            for e in self.log.entries.iter().take(300) {
+                theme::card(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 4.0;
+                    ui.horizontal_wrapped(|ui| {
+                        // Separate labels, so a name written right to left stays by itself.
+                        bidi::label(ui, &e.author, look(14.5, TEXT));
+                        bidi::label(ui, &e.place, look(12.5, MUTED));
+                        ui.label(small(&e.time));
+                        let (word, color) = if e.edited {
+                            ("Edited", MUTED)
+                        } else {
+                            ("Deleted", BAD)
                         };
-                        if e.edited {
-                            line(ui, muted(&e.was).strikethrough());
-                        }
-                        if !e.content.is_empty() {
-                            line(ui, RichText::new(&e.content));
-                        }
-                        match e.attachments {
-                            0 => {}
-                            1 => {
-                                ui.label(small("1 attachment"));
-                            }
-                            n => {
-                                ui.label(small(format!("{n} attachments")));
-                            }
-                        }
+                        ui.label(RichText::new(word).small().color(color));
                     });
-                }
-            });
+                    if e.edited {
+                        let was = bidi::Look {
+                            strike: true,
+                            ..look(14.5, MUTED)
+                        };
+                        bidi::label(ui, &e.was, was);
+                    }
+                    if !e.content.is_empty() {
+                        bidi::label(ui, &e.content, look(14.5, TEXT));
+                    }
+                    match e.attachments {
+                        0 => {}
+                        1 => {
+                            ui.label(small("1 attachment"));
+                        }
+                        n => {
+                            ui.label(small(format!("{n} attachments")));
+                        }
+                    }
+                });
+            }
+        });
     }
 
     fn setup_page(&mut self, ui: &mut Ui) {
         self.header(ui, "Setup", "What Fishcord needs from this computer.");
-        egui::ScrollArea::vertical()
-            .auto_shrink(false)
-            .show(ui, |ui| {
-                self.certificate_card(ui);
-                self.discord_card(ui);
-                if cfg!(not(windows)) {
-                    self.background_card(ui);
-                }
-                theme::card(ui, |ui| {
-                    ui.label(RichText::new("Your files").size(16.0).strong());
-                    ui.label(muted(
-                        "Plugin choices can be copied from Vencord, Equicord or Vesktop.",
-                    ));
-                    ui.horizontal_wrapped(|ui| {
-                        if ui.button("Import plugin choices").clicked() {
-                            self.import();
-                        }
-                        if ui.button("Open config file").clicked() {
-                            open_path(&self.paths.config);
-                        }
-                        if ui.button("Open data folder").clicked() {
-                            open_path(&self.paths.data);
-                        }
-                    });
+        scroll(ui, |ui| {
+            self.certificate_card(ui);
+            self.discord_card(ui);
+            if cfg!(not(windows)) {
+                self.background_card(ui);
+            }
+            theme::card(ui, |ui| {
+                ui.label(RichText::new("Your files").size(16.0).strong());
+                ui.label(muted(
+                    "Plugin choices can be copied from Vencord, Equicord or Vesktop.",
+                ));
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button("Import plugin choices").clicked() {
+                        self.import();
+                    }
+                    if ui.button("Open config file").clicked() {
+                        open_path(&self.paths.config);
+                    }
+                    if ui.button("Open data folder").clicked() {
+                        open_path(&self.paths.data);
+                    }
                 });
             });
+        });
     }
 
     fn certificate_card(&mut self, ui: &mut Ui) {
@@ -715,15 +804,18 @@ impl Window {
     }
 
     fn background_card(&mut self, ui: &mut Ui) {
+        let elsewhere = matches!(self.host.state(), State::Elsewhere);
         theme::card(ui, |ui| {
             ui.label(RichText::new("Keep running").size(16.0).strong());
-            ui.add(
-                egui::Label::new(muted(format!(
+            let text = if elsewhere {
+                "Fishcord is running in the background, so you can close this window.".to_string()
+            } else {
+                format!(
                     "Fishcord has to be running while you use Discord. Start it in the {TRAY} at \
                      login and you won't need this window."
-                )))
-                .wrap(),
-            );
+                )
+            };
+            ui.add(egui::Label::new(muted(text)).wrap());
             ui.horizontal(|ui| {
                 let label = format!("Start in the {TRAY} at login");
                 if switch(ui, &mut self.autostart, &label).changed()
@@ -734,7 +826,49 @@ impl Window {
                 }
                 ui.label(label);
             });
+            let free = self.busy.is_none();
+            if elsewhere
+                && ui
+                    .add_enabled(free, egui::Button::new("Stop it and run it here"))
+                    .clicked()
+            {
+                self.busy = Some("Stopping the background copy…");
+                let listen = self.cfg.listen.clone();
+                self.spawn(ui.ctx(), move || match host::stop_running(&listen) {
+                    Ok(_) => Done::TakeOver,
+                    Err(e) => Done::Toast(Err(format!("{e:#}"))),
+                });
+            }
         });
+    }
+
+    /// The one thing standing in the way, if there is one.
+    fn banner(&mut self, ui: &mut Ui) {
+        let refused = match self.host.state() {
+            State::Hosted(app) => app.stats.untrusted.load(Ordering::Relaxed),
+            _ => false,
+        };
+        let setup = self.trusted == Some(false);
+        let text = match (setup, refused) {
+            (true, _) if self.page != Page::Setup => "One step left: trust the certificate.",
+            (false, true) => {
+                "Discord refused Fishcord's certificate. Restart it with Launch Discord."
+            }
+            _ => return,
+        };
+        theme::card(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(text).color(CORAL));
+                if setup {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui.button("Open Setup").clicked() {
+                            self.page = Page::Setup;
+                        }
+                    });
+                }
+            });
+        });
+        ui.add_space(8.0);
     }
 
     fn dialogs(&mut self, ctx: &egui::Context) {
@@ -852,21 +986,7 @@ impl eframe::App for Window {
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(WATER).inner_margin(20))
             .show(ui, |ui| {
-                if self.trusted == Some(false) && self.page != Page::Setup {
-                    theme::card(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                RichText::new("One step left: trust the certificate.").color(CORAL),
-                            );
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if ui.button("Open Setup").clicked() {
-                                    self.page = Page::Setup;
-                                }
-                            });
-                        });
-                    });
-                    ui.add_space(8.0);
-                }
+                self.banner(ui);
                 match self.page {
                     Page::Plugins => self.plugins_page(ui),
                     Page::Messages => self.messages_page(ui),

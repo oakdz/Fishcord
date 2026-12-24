@@ -6,7 +6,7 @@
 //! Works on both sides: links you send or edit are cleaned before they leave, and links you receive
 //! are cleaned in gateway events and REST responses, so hidden trackers are removed before you click.
 
-use super::{Cx, Dispatch, Info, Plugin, Request, Response, is_message_write, walk_val};
+use super::{Cx, Info, Outgoing, Plugin};
 use crate::val::Val;
 use regex::Regex;
 use std::sync::LazyLock;
@@ -52,12 +52,8 @@ fn host_of(url: &str) -> &str {
     let rest = url.split_once("://").map(|(_, r)| r).unwrap_or(url);
     let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
     let host = &rest[..end];
-    host.rsplit_once('@')
-        .map(|(_, h)| h)
-        .unwrap_or(host)
-        .split_once(':')
-        .map(|(h, _)| h)
-        .unwrap_or(host)
+    let host = host.rsplit_once('@').map_or(host, |(_, h)| h);
+    host.split_once(':').map_or(host, |(h, _)| h)
 }
 
 fn should_strip(name: &str, host: &str, extra: &[String]) -> bool {
@@ -141,28 +137,6 @@ pub fn clean_text(text: &str, extra: &[String]) -> String {
         .into_owned()
 }
 
-fn clean_contents(node: &mut Val, extra: &[String]) -> bool {
-    let mut changed = false;
-    walk_val(node, &mut |v| {
-        let Val::Map(_) = v else { return };
-        let Some(content) = v.str_at(&["content"]).map(str::to_string) else {
-            return;
-        };
-        let fixed = clean_text(&content, extra);
-        if fixed != content {
-            v.set("content", Val::Str(fixed));
-            changed = true;
-        }
-    });
-    changed
-}
-
-impl ClearUrls {
-    fn extra(cx: &Cx) -> Vec<String> {
-        cx.cfg.plugins.clear_urls.extra_params.clone()
-    }
-}
-
 impl Plugin for ClearUrls {
     fn info(&self) -> Info {
         Info {
@@ -173,54 +147,20 @@ impl Plugin for ClearUrls {
             tags: &["privacy", "utility"],
         }
     }
-    fn uses_gateway(&self) -> bool {
+    fn edits_text(&self) -> bool {
         true
     }
-    fn wants_request(&self, method: &str, route: &str) -> bool {
-        is_message_write(method, route)
+    fn on_text(&self, cx: &mut Cx, out: &Outgoing) -> Option<String> {
+        let o = &cx.cfg.plugins.clear_urls;
+        o.clean_outgoing
+            .then(|| clean_text(out.text, &o.extra_params))
     }
-    fn on_request(&self, cx: &mut Cx, req: &mut Request) -> Option<super::Reply> {
-        if !cx.cfg.plugins.clear_urls.clean_outgoing || !is_message_write(&req.method, &req.route) {
-            return None;
-        }
-        let extra = Self::extra(cx);
-        let body = req.body.as_mut()?;
-        let content = body.str_at(&["content"]).map(str::to_string)?;
-        let fixed = clean_text(&content, &extra);
-        if fixed != content {
-            body.set("content", Val::Str(fixed));
-            req.body_changed = true;
-        }
-        None
+    fn reads_messages(&self) -> bool {
+        true
     }
-    fn wants_response(&self, method: &str, route: &str) -> bool {
-        method == "GET"
-            && (route.contains("/messages")
-                || route.ends_with("/pins")
-                || route.contains("/search"))
-    }
-    fn on_response(&self, cx: &mut Cx, _req: &Request, res: &mut Response) {
-        if !cx.cfg.plugins.clear_urls.clean_incoming {
-            return;
-        }
-        let extra = Self::extra(cx);
-        if clean_contents(&mut res.body, &extra) {
-            res.changed = true;
-        }
-    }
-    fn on_dispatch(&self, cx: &mut Cx, d: &mut Dispatch) {
-        if !cx.cfg.plugins.clear_urls.clean_incoming {
-            return;
-        }
-        if !matches!(d.event(), Some("MESSAGE_CREATE" | "MESSAGE_UPDATE")) {
-            return;
-        }
-        let extra = Self::extra(cx);
-        if let Some(data) = d.data()
-            && clean_contents(data, &extra)
-        {
-            d.changed = true;
-        }
+    fn on_message(&self, cx: &mut Cx, msg: &mut Val) -> bool {
+        let o = &cx.cfg.plugins.clear_urls;
+        o.clean_incoming && msg.edit_str("content", |t| clean_text(t, &o.extra_params))
     }
 }
 

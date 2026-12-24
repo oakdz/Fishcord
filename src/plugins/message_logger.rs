@@ -7,13 +7,14 @@
 //! instead, with a "deleted" line on top; edits get their earlier versions underneath. Like Vencord,
 //! this only lasts until the client reloads the channel. With `write_log` they're also saved to disk.
 
-use super::{Cx, Dispatch, Info, Plugin, Request, Response, message_route_channel};
-use crate::config::Config;
+use super::{
+    Cx, Dispatch, Info, Outgoing, Plugin, Request, Response, message_route_channel, words,
+};
 use crate::val::Val;
 use lru::LruCache;
 use std::io::Write;
 use std::num::NonZeroUsize;
-use std::sync::Mutex;
+use std::sync::{Mutex, PoisonError};
 
 struct Entry {
     msg: Val,
@@ -33,28 +34,20 @@ impl Default for MessageLogger {
 }
 
 const DELETED: &str = "-# 🗑 deleted";
+const WAS: &str = "-# ✏ was: ";
 const MAX_HISTORY: usize = 5;
-
-fn one_line(s: &str, max: usize) -> String {
-    let flat: String = s.split_whitespace().collect::<Vec<_>>().join(" ");
-    if flat.chars().count() > max {
-        format!("{}…", flat.chars().take(max).collect::<String>())
-    } else {
-        flat
-    }
-}
 
 fn annotate(content: &str, history: &[String]) -> String {
     let mut out = content.to_string();
     for old in history.iter().rev() {
-        out.push_str(&format!("\n-# ✏ was: {}", one_line(old, 300)));
+        out.push_str(&format!("\n{WAS}{}", words::snippet(old, 300)));
     }
     out
 }
 
 impl MessageLogger {
     fn with_cache<R>(&self, size: usize, f: impl FnOnce(&mut LruCache<u64, Entry>) -> R) -> R {
-        let mut guard = self.cache.lock().unwrap();
+        let mut guard = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
         let size = NonZeroUsize::new(size.max(100)).unwrap();
         let cache = guard.get_or_insert_with(|| LruCache::new(size));
         if cache.cap() != size {
@@ -92,7 +85,7 @@ impl MessageLogger {
             return;
         }
         let line = serde_json::json!({
-            "time": humantime::format_rfc3339_seconds(std::time::SystemTime::now()).to_string(),
+            "time": chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
             "kind": kind,
             "channel": msg.id_at(&["channel_id"]).map(|v| v.to_string()),
             "guild": msg.id_at(&["guild_id"]).and_then(|g| cx.account.guild_names.get(&g).cloned()),
@@ -155,11 +148,21 @@ impl Plugin for MessageLogger {
             tags: &["chat", "utility"],
         }
     }
-    fn enabled(&self, cfg: &Config) -> bool {
-        cfg.plugins.message_logger.enabled
-    }
-    fn uses_gateway(&self) -> bool {
+    fn edits_text(&self) -> bool {
         true
+    }
+    /// With `ignore_self` off, the edit box holds the lines Fishcord added. Keep them out of the
+    /// edited message.
+    fn on_text(&self, _cx: &mut Cx, out: &Outgoing) -> Option<String> {
+        if out.new || !(out.text.contains(WAS) || out.text.contains(DELETED)) {
+            return None;
+        }
+        let kept: Vec<&str> = out
+            .text
+            .lines()
+            .filter(|l| !l.starts_with(WAS) && *l != DELETED)
+            .collect();
+        Some(kept.join("\n"))
     }
     fn wants_response(&self, method: &str, route: &str) -> bool {
         method == "GET" && route.ends_with("/messages") && message_route_channel(route).is_some()
@@ -350,6 +353,17 @@ mod tests {
             r#"{"op":0,"t":"MESSAGE_DELETE","d":{"id":"61","channel_id":"9"}}"#,
         );
         assert!(!d.changed, "own deletions stay deleted with ignore_self");
+    }
+
+    #[test]
+    fn annotations_are_not_sent_back() {
+        let mut w = world();
+        let p = MessageLogger::default();
+        let body = serde_json::json!({ "content": "v3\n-# ✏ was: v2\n-# ✏ was: v1" }).to_string();
+        let (_, req) = w.request(&p, "PATCH", "/channels/9/messages/60", &body);
+        assert_eq!(req.body.unwrap().str_at(&["content"]), Some("v3"));
+        let (_, req) = w.request(&p, "POST", "/channels/9/messages", &body);
+        assert!(!req.body_changed, "new messages may quote them");
     }
 
     #[test]

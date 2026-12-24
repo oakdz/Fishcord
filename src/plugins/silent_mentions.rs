@@ -75,7 +75,7 @@ impl Plugin for SilentMentions {
             name: "Silent Mentions",
             vencord: "SilentMessageToggle",
             about: "Keep @everyone, role, user and reply mentions as text without pinging anyone.",
-            tags: &["chat", "privacy"],
+            tags: &["sending", "privacy"],
         }
     }
     fn wants_request(&self, method: &str, route: &str) -> bool {

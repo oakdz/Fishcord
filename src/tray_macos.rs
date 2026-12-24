@@ -24,7 +24,7 @@ struct MenuBar {
     status: MenuItem,
     open: MenuItem,
     launch: MenuItem,
-    plugins: Vec<(&'static str, CheckMenuItem)>,
+    plugins: Vec<(plugins::Info, CheckMenuItem)>,
     login: CheckMenuItem,
     quit: MenuItem,
     config_seen: Option<SystemTime>,
@@ -49,8 +49,10 @@ pub fn run(paths: Paths) -> Result<()> {
         plugins: plugins::all()
             .iter()
             .map(|p| {
-                let item = CheckMenuItem::new(p.info().name, true, p.enabled(&cfg), None);
-                (p.info().id, item)
+                let info = p.info();
+                let on = cfg.plugin_enabled(info.id) == Some(true);
+                let item = CheckMenuItem::new(info.name, true, on, None);
+                (info, item)
             })
             .collect(),
         login: CheckMenuItem::new("Start at Login", true, macos::autostart_enabled(), None),
@@ -74,8 +76,14 @@ fn modified(paths: &Paths) -> Option<SystemTime> {
 impl MenuBar {
     fn build(&self) -> Result<TrayIcon> {
         let plugin_menu = Submenu::new("Plugins", true);
-        for (_, item) in &self.plugins {
-            plugin_menu.append(item)?;
+        for (tag, title) in plugins::CATEGORIES {
+            let category = Submenu::new(title, true);
+            for (info, item) in &self.plugins {
+                if info.tags[0] == *tag {
+                    category.append(item)?;
+                }
+            }
+            plugin_menu.append(&category)?;
         }
         let line = PredefinedMenuItem::separator;
         let menu = Menu::with_items(&[
@@ -118,8 +126,8 @@ impl MenuBar {
         if now != self.config_seen {
             self.config_seen = now;
             if let Ok(cfg) = Config::load(&self.paths.config) {
-                for (id, item) in &self.plugins {
-                    item.set_checked(cfg.plugin_enabled(id).unwrap_or(false));
+                for (info, item) in &self.plugins {
+                    item.set_checked(cfg.plugin_enabled(info.id) == Some(true));
                 }
             }
         }
@@ -158,8 +166,8 @@ impl MenuBar {
                 self.login.set_checked(!want);
                 return Err(e);
             }
-        } else if let Some((id, item)) = self.plugins.iter().find(|(_, i)| event.id == *i.id()) {
-            self.set_plugin(id, item.is_checked())?;
+        } else if let Some((info, item)) = self.plugins.iter().find(|(_, i)| event.id == *i.id()) {
+            self.set_plugin(info.id, item.is_checked())?;
         }
         Ok(())
     }
@@ -188,6 +196,10 @@ impl ApplicationHandler for MenuBar {
         }
         if Instant::now() >= self.next_poll {
             self.refresh();
+            // `fishcord stop`, or the window taking over.
+            if matches!(self.host.state(), State::Stopped) {
+                event_loop.exit();
+            }
             self.next_poll = Instant::now() + Duration::from_secs(1);
         }
         event_loop.set_control_flow(ControlFlow::WaitUntil(

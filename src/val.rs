@@ -6,6 +6,11 @@
 //! ETF keeps details JSON doesn't have (atoms vs binaries, 64-bit integers instead of string snowflakes).
 //! Values remember those details, so a payload decoded from ETF encodes back to the same shape.
 
+use serde::de::{MapAccess, SeqAccess, Visitor};
+use serde::ser::{Error, SerializeMap};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use std::fmt;
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Val {
     Null,
@@ -127,6 +132,41 @@ impl Val {
         }
     }
 
+    /// Rewrite a string field. Returns true if that changed it.
+    pub fn edit_str(&mut self, key: &str, f: impl FnOnce(&str) -> String) -> bool {
+        let Some(old) = self.get(key).and_then(Val::as_str) else {
+            return false;
+        };
+        let new = f(old);
+        if new == old {
+            return false;
+        }
+        self.set(key, Val::Str(new));
+        true
+    }
+
+    /// Empty a list field. Returns true if there was something in it.
+    pub fn clear_list(&mut self, key: &str) -> bool {
+        match self.get_mut(key) {
+            Some(Val::List(v)) if !v.is_empty() => {
+                v.clear();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Null a field. Returns true if it was there and held something.
+    pub fn null(&mut self, key: &str) -> bool {
+        match self.get_mut(key) {
+            Some(v) if *v != Val::Null => {
+                *v = Val::Null;
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// A string of the same kind as `self` (an atom stays an atom), for replacing e.g. the event name.
     pub fn str_like(&self, s: &str) -> Val {
         match self {
@@ -135,56 +175,93 @@ impl Val {
         }
     }
 
-    pub fn from_json(v: serde_json::Value) -> Val {
-        use serde_json::Value as J;
-        match v {
-            J::Null => Val::Null,
-            J::Bool(b) => Val::Bool(b),
-            J::Number(n) => {
-                if let Some(i) = n.as_i64() {
-                    Val::Int(i)
-                } else if let Some(u) = n.as_u64() {
-                    Val::Big(u as i128)
-                } else {
-                    Val::Float(n.as_f64().unwrap_or(0.0))
-                }
-            }
-            J::String(s) => Val::Str(s),
-            J::Array(a) => Val::List(a.into_iter().map(Val::from_json).collect()),
-            J::Object(o) => Val::Map(
-                o.into_iter()
-                    .map(|(k, v)| (Val::Str(k), Val::from_json(v)))
-                    .collect(),
-            ),
-        }
+    /// The gateway opcode of a payload.
+    pub fn op(&self) -> Option<i64> {
+        self.get("op").and_then(Val::as_i64)
     }
+}
 
-    pub fn to_json(&self) -> serde_json::Value {
-        use serde_json::Value as J;
+// ---- JSON ------------------------------------------------------------------------------------------
+//
+// Read and written directly, without an intermediate `serde_json::Value`: the first gateway payload of
+// a big account is tens of megabytes. Keys keep their order.
+
+impl<'de> Deserialize<'de> for Val {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Val, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = Val;
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("a JSON value")
+            }
+            fn visit_unit<E>(self) -> Result<Val, E> {
+                Ok(Val::Null)
+            }
+            fn visit_bool<E>(self, b: bool) -> Result<Val, E> {
+                Ok(Val::Bool(b))
+            }
+            fn visit_i64<E>(self, n: i64) -> Result<Val, E> {
+                Ok(Val::Int(n))
+            }
+            fn visit_u64<E>(self, n: u64) -> Result<Val, E> {
+                Ok(i64::try_from(n).map_or(Val::Big(n.into()), Val::Int))
+            }
+            fn visit_f64<E>(self, f: f64) -> Result<Val, E> {
+                Ok(Val::Float(f))
+            }
+            fn visit_str<E>(self, s: &str) -> Result<Val, E> {
+                Ok(Val::Str(s.to_string()))
+            }
+            fn visit_string<E>(self, s: String) -> Result<Val, E> {
+                Ok(Val::Str(s))
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut a: A) -> Result<Val, A::Error> {
+                let mut list = Vec::new();
+                while let Some(v) = a.next_element()? {
+                    list.push(v);
+                }
+                Ok(Val::List(list))
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut a: A) -> Result<Val, A::Error> {
+                let mut map = Vec::new();
+                while let Some((k, v)) = a.next_entry::<String, Val>()? {
+                    map.push((Val::Str(k), v));
+                }
+                Ok(Val::Map(map))
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
+
+impl Serialize for Val {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         match self {
-            Val::Null => J::Null,
-            Val::Bool(b) => J::Bool(*b),
-            Val::Int(n) => J::from(*n),
-            Val::Big(n) => u64::try_from(*n)
-                .map(J::from)
-                .unwrap_or_else(|_| J::String(n.to_string())),
-            Val::Float(f) => serde_json::Number::from_f64(*f)
-                .map(J::Number)
-                .unwrap_or(J::Null),
-            Val::Str(s) | Val::Atom(s) => J::String(s.clone()),
-            Val::Bin(b) | Val::Charlist(b) => J::String(String::from_utf8_lossy(b).into_owned()),
-            Val::List(v) | Val::Tuple(v) => J::Array(v.iter().map(Val::to_json).collect()),
-            Val::Map(m) => J::Object(
-                m.iter()
-                    .map(|(k, v)| {
-                        let key = match k {
-                            Val::Str(s) | Val::Atom(s) => s.clone(),
-                            other => other.to_json().to_string(),
-                        };
-                        (key, v.to_json())
-                    })
-                    .collect(),
-            ),
+            Val::Null => s.serialize_unit(),
+            Val::Bool(b) => s.serialize_bool(*b),
+            Val::Int(n) => s.serialize_i64(*n),
+            Val::Big(n) => match u64::try_from(*n) {
+                Ok(n) => s.serialize_u64(n),
+                Err(_) => s.collect_str(n),
+            },
+            Val::Float(f) => s.serialize_f64(*f),
+            Val::Str(t) | Val::Atom(t) => s.serialize_str(t),
+            Val::Bin(b) | Val::Charlist(b) => s.serialize_str(&String::from_utf8_lossy(b)),
+            Val::List(v) | Val::Tuple(v) => s.collect_seq(v),
+            Val::Map(m) => {
+                let mut map = s.serialize_map(Some(m.len()))?;
+                for (k, v) in m {
+                    match k {
+                        Val::Str(t) | Val::Atom(t) => map.serialize_entry(t, v)?,
+                        Val::Bin(b) => map.serialize_entry(&String::from_utf8_lossy(b), v)?,
+                        other => {
+                            let key = serde_json::to_string(other).map_err(S::Error::custom)?;
+                            map.serialize_entry(&key, v)?;
+                        }
+                    }
+                }
+                map.end()
+            }
         }
     }
 }
@@ -196,9 +273,36 @@ mod tests {
     #[test]
     fn json_roundtrip_keeps_order_and_ids() {
         let src = r#"{"op":0,"t":"MESSAGE_CREATE","d":{"id":"1170000000000000000","n":1.5}}"#;
-        let v = Val::from_json(serde_json::from_str(src).unwrap());
+        let v: Val = serde_json::from_str(src).unwrap();
         assert_eq!(v.id_at(&["d", "id"]), Some(1170000000000000000));
-        assert_eq!(serde_json::to_string(&v.to_json()).unwrap(), src);
+        assert_eq!(serde_json::to_string(&v).unwrap(), src);
+    }
+
+    #[test]
+    fn json_keeps_every_kind_of_value() {
+        let src = r#"{"n":null,"b":[true,false],"i":-5,"u":18446744073709551615,"f":1.0,"s":"\n\"é","m":{}}"#;
+        let v: Val = serde_json::from_str(src).unwrap();
+        assert_eq!(v.get("u"), Some(&Val::Big(u64::MAX as i128)));
+        assert_eq!(serde_json::to_string(&v).unwrap(), src);
+        // Things only ETF has still come out as valid JSON.
+        let odd = Val::Map(vec![
+            (Val::Int(7), Val::Big(1 << 70)),
+            (Val::Bin(vec![b'k']), Val::Float(f64::NAN)),
+        ]);
+        assert_eq!(
+            serde_json::to_string(&odd).unwrap(),
+            r#"{"7":"1180591620717411303424","k":null}"#
+        );
+    }
+
+    #[test]
+    fn field_helpers_report_changes() {
+        let mut v: Val = serde_json::from_str(r#"{"t":"a","l":[1],"x":1}"#).unwrap();
+        assert!(v.edit_str("t", |s| s.to_uppercase()));
+        assert!(!v.edit_str("t", str::to_uppercase));
+        assert!(!v.edit_str("x", str::to_uppercase) && !v.edit_str("none", str::to_uppercase));
+        assert!(v.clear_list("l") && !v.clear_list("l"));
+        assert!(v.null("x") && !v.null("x") && !v.null("none"));
     }
 
     #[test]

@@ -52,10 +52,9 @@ struct Reader<'a> {
 
 impl<'a> Reader<'a> {
     fn take(&mut self, n: usize) -> Result<&'a [u8]> {
-        if self.pos + n > self.buf.len() {
+        let Some(s) = self.buf[self.pos..].get(..n) else {
             bail!("ETF payload cut short");
-        }
-        let s = &self.buf[self.pos..self.pos + n];
+        };
         self.pos += n;
         Ok(s)
     }
@@ -186,9 +185,11 @@ impl<'a> Reader<'a> {
             COMPRESSED => {
                 let size = self.u32()?;
                 let rest = &self.buf[self.pos..];
+                // Read no more than it claims to hold.
                 let mut inner = Vec::with_capacity(size.min(64 << 20));
-                let mut z = flate2::read::ZlibDecoder::new(rest);
-                z.read_to_end(&mut inner)?;
+                flate2::read::ZlibDecoder::new(rest)
+                    .take(size as u64)
+                    .read_to_end(&mut inner)?;
                 self.pos = self.buf.len();
                 let mut r = Reader {
                     buf: &inner,

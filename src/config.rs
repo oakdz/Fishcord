@@ -7,7 +7,7 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
     /// Where the local proxy listens. Keep it on 127.0.0.1.
@@ -38,298 +38,219 @@ impl Default for Config {
     }
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Plugins {
-    pub no_track: Toggle<On>,
-    pub silent_typing: Toggle,
-    pub unindent: Toggle,
-    pub message_logger: MessageLogger,
-    pub fake_nitro: FakeNitro,
-    pub relationship_notifier: RelationshipNotifier,
-    pub game_activity_toggle: Toggle,
-    pub silent_read: Toggle,
-    pub original_images: OriginalImages,
-    pub clear_urls: ClearUrls,
-    pub no_quests: NoQuests,
-    pub presence_tweaks: PresenceTweaks,
-    pub keyword_notify: KeywordNotify,
-    pub silent_mentions: SilentMentions,
-    pub fake_badges: FakeBadges,
-    pub no_embeds: Toggle,
-    pub hide_typing: Toggle,
-}
+/// Declares every plugin's section of `config.toml` in one place: the struct, its defaults, the
+/// on/off lookup and the wording the window shows. Every plugin has an `enabled` switch; the value
+/// after `=` is its default.
+macro_rules! plugin_settings {
+    ($($id:ident: $Type:ident = $on:literal {
+        $($key:ident: $ty:ty = $default:expr, $label:literal $(, $hint:literal)?;)*
+    })*) => {
+        $(
+            #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+            #[serde(default)]
+            pub struct $Type {
+                pub enabled: bool,
+                $(#[doc = $label] pub $key: $ty,)*
+            }
+            impl Default for $Type {
+                fn default() -> Self {
+                    $Type { enabled: $on, $($key: $default,)* }
+                }
+            }
+        )*
 
-/// A plugin with no options. `Toggle<On>` defaults to enabled.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Toggle<D: DefaultOn = Off> {
-    pub enabled: bool,
-    #[serde(skip)]
-    _d: std::marker::PhantomData<D>,
-}
-
-pub trait DefaultOn: Clone + std::fmt::Debug {
-    const ON: bool;
-}
-#[derive(Clone, Debug, Default)]
-pub struct On;
-#[derive(Clone, Debug, Default)]
-pub struct Off;
-impl DefaultOn for On {
-    const ON: bool = true;
-}
-impl DefaultOn for Off {
-    const ON: bool = false;
-}
-
-impl<D: DefaultOn> Default for Toggle<D> {
-    fn default() -> Self {
-        Toggle {
-            enabled: D::ON,
-            _d: std::marker::PhantomData,
+        #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+        #[serde(default)]
+        pub struct Plugins {
+            $(pub $id: $Type,)*
         }
+
+        impl Plugins {
+            /// Whether the plugin is on; None if there is no such plugin.
+            pub fn enabled(&self, id: &str) -> Option<bool> {
+                match id {
+                    $(stringify!($id) => Some(self.$id.enabled),)*
+                    _ => None,
+                }
+            }
+
+            fn switch(&mut self, id: &str) -> Option<&mut bool> {
+                match id {
+                    $(stringify!($id) => Some(&mut self.$id.enabled),)*
+                    _ => None,
+                }
+            }
+
+            /// The label and hint of an option.
+            pub fn describe(id: &str, key: &str) -> Option<(&'static str, &'static str)> {
+                match (id, key) {
+                    $($((stringify!($id), stringify!($key)) =>
+                        Some(($label, concat!("" $(, $hint)?))),)*)*
+                    _ => None,
+                }
+            }
+        }
+    };
+}
+
+plugin_settings! {
+    // Privacy
+    no_track: NoTrack = true {}
+    silent_typing: SilentTyping = false {}
+    silent_read: SilentRead = false {}
+    anonymise_files: AnonymiseFiles = false {
+        mode: String = "random".into(), "New name";
+        fixed_name: String = "file".into(), "Name to use when fixed";
     }
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(default)]
-pub struct MessageLogger {
-    pub enabled: bool,
-    /// Keep your own deleted and edited messages as they are.
-    pub ignore_self: bool,
-    pub ignore_bots: bool,
-    /// Show earlier versions under edited messages.
-    pub show_edits: bool,
-    /// Keep deleted messages visible in the channel (as a marked edit). When off, they are only logged.
-    pub show_deleted: bool,
-    /// How many recent messages to remember (needed to show a message after it's deleted).
-    pub cache_size: usize,
-    /// Also append deleted and edited messages to logs/messages.jsonl (`fishcord log` shows them).
-    pub write_log: bool,
-}
-
-impl Default for MessageLogger {
-    fn default() -> Self {
-        MessageLogger {
-            enabled: false,
-            ignore_self: true,
-            ignore_bots: false,
-            show_edits: true,
-            show_deleted: true,
-            cache_size: 5000,
-            write_log: true,
-        }
+    strip_invisible: StripInvisible = false {}
+    clear_urls: ClearUrls = false {
+        clean_outgoing: bool = true, "Links I send";
+        clean_incoming: bool = true, "Links I receive";
+        extra_params: Vec<String> = Vec::new(), "Extra parameters to strip", "One per line, for example mc_eid.";
     }
-}
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(default)]
-pub struct FakeNitro {
-    pub enabled: bool,
-    /// Tell the client you have Nitro so its pickers offer every emoji.
-    pub unlock_pickers: bool,
-    /// Emoji size in pixels for the links that replace emoji you can't use.
-    pub emoji_size: u32,
-    /// Send `[name](link)` instead of the bare link.
-    pub hyperlinks: bool,
-}
-
-impl Default for FakeNitro {
-    fn default() -> Self {
-        FakeNitro {
-            enabled: false,
-            unlock_pickers: true,
-            emoji_size: 48,
-            hyperlinks: true,
-        }
+    // Messages I send
+    text_replace: TextReplace = false {
+        rules: Vec<String> = Vec::new(), "Replacements", "One per line: brb => be right back";
+        whole_words: bool = true, "Only replace whole words";
+        case_sensitive: bool = false, "Match upper and lower case exactly";
+        use_regex: bool = false, "Treat the left side as a regular expression", "Use $1, $2 for groups.";
     }
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(default)]
-pub struct RelationshipNotifier {
-    pub enabled: bool,
-    pub friends: bool,
-    pub friend_requests: bool,
-    pub servers: bool,
-    pub groups: bool,
-}
-
-impl Default for RelationshipNotifier {
-    fn default() -> Self {
-        RelationshipNotifier {
-            enabled: false,
-            friends: true,
-            friend_requests: true,
-            servers: true,
-            groups: true,
-        }
+    polish_wording: PolishWording = false {
+        capitalize: bool = true, "Start sentences with a capital";
+        apostrophes: bool = true, "Add missing apostrophes (dont, im)";
+        period: bool = false, "End with a full stop";
     }
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(default)]
-pub struct OriginalImages {
-    pub enabled: bool,
-    /// Rewrite attachments and embeds in the gateway (live messages).
-    pub rewrite_gateway: bool,
-    /// Rewrite attachments and embeds in REST bodies (history, pins, search).
-    pub rewrite_rest: bool,
-}
-
-impl Default for OriginalImages {
-    fn default() -> Self {
-        OriginalImages {
-            enabled: false,
-            rewrite_gateway: true,
-            rewrite_rest: true,
-        }
+    unindent: Unindent = false {}
+    text_style: TextStyle = false {
+        style: String = "smallcaps".into(), "Style";
     }
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(default)]
-pub struct ClearUrls {
-    pub enabled: bool,
-    /// Strip tracking parameters from links you send and edit.
-    pub clean_outgoing: bool,
-    /// Strip tracking parameters from links you receive.
-    pub clean_incoming: bool,
-    /// Extra query parameter names to strip (case-insensitive).
-    pub extra_params: Vec<String>,
-}
-
-impl Default for ClearUrls {
-    fn default() -> Self {
-        ClearUrls {
-            enabled: false,
-            clean_outgoing: true,
-            clean_incoming: true,
-            extra_params: Vec::new(),
-        }
+    embeddable_links: EmbeddableLinks = false {
+        twitter: String = "fxtwitter.com".into(), "Host for X and Twitter links";
+        tiktok: String = "tnktok.com".into(), "Host for TikTok links";
+        instagram: String = "kkinstagram.com".into(), "Host for Instagram links";
+        reddit: String = String::new(), "Host for Reddit links";
+        bluesky: String = String::new(), "Host for Bluesky links", "Leave a host empty to keep those links. These sites are run by other people and see what is opened through them.";
     }
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(default)]
-pub struct NoQuests {
-    pub enabled: bool,
-    /// Answer quest API calls locally with an empty quest list.
-    pub hide_api: bool,
-    /// Drop quest-related gateway events.
-    pub drop_events: bool,
-}
-
-impl Default for NoQuests {
-    fn default() -> Self {
-        NoQuests {
-            enabled: false,
-            hide_api: true,
-            drop_events: true,
-        }
+    normalize_links: NormalizeLinks = false {}
+    signature: Signature = false {
+        text: String = String::new(), "Text to add";
+        small: bool = true, "Use small grey text";
     }
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(default)]
-pub struct PresenceTweaks {
-    pub enabled: bool,
-    /// Force a status: "", "online", "idle", "dnd" or "invisible".
-    pub status: String,
-    /// Hide "Listening to Spotify" from your status.
-    pub hide_spotify: bool,
-    /// Hide custom status activities.
-    pub hide_custom_status: bool,
-    /// Hide "Watching ..." activities.
-    pub hide_watching: bool,
-}
-
-impl Default for PresenceTweaks {
-    fn default() -> Self {
-        PresenceTweaks {
-            enabled: false,
-            status: String::new(),
-            hide_spotify: true,
-            hide_custom_status: false,
-            hide_watching: false,
-        }
+    silent_messages: SilentMessages = false {
+        dms: bool = true, "In direct messages";
+        servers: bool = true, "In servers";
     }
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(default)]
-pub struct KeywordNotify {
-    pub enabled: bool,
-    /// Words or phrases to watch for in incoming messages.
-    pub keywords: Vec<String>,
-    /// Treat keywords as regular expressions instead of substrings.
-    pub use_regex: bool,
-    pub case_sensitive: bool,
-    pub ignore_self: bool,
-    pub ignore_bots: bool,
-    /// Minimum seconds between notifications for the same keyword.
-    pub cooldown_secs: u64,
-}
-
-impl Default for KeywordNotify {
-    fn default() -> Self {
-        KeywordNotify {
-            enabled: false,
-            keywords: Vec::new(),
-            use_regex: false,
-            case_sensitive: false,
-            ignore_self: true,
-            ignore_bots: true,
-            cooldown_secs: 30,
-        }
+    silent_mentions: SilentMentions = false {
+        block_everyone: bool = true, "Don't ping @everyone or @here";
+        block_roles: bool = true, "Don't ping roles";
+        block_users: bool = true, "Don't ping people I mention";
+        block_reply_ping: bool = true, "Don't ping the person I reply to";
     }
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(default)]
-pub struct SilentMentions {
-    pub enabled: bool,
-    /// Don't ping @everyone or @here.
-    pub block_everyone: bool,
-    /// Don't ping roles.
-    pub block_roles: bool,
-    /// Don't ping users by mention.
-    pub block_users: bool,
-    /// Don't ping the author of a replied-to message.
-    pub block_reply_ping: bool,
-}
-
-impl Default for SilentMentions {
-    fn default() -> Self {
-        SilentMentions {
-            enabled: false,
-            block_everyone: true,
-            block_roles: true,
-            block_users: true,
-            block_reply_ping: true,
-        }
+    fake_nitro: FakeNitro = false {
+        unlock_pickers: bool = true, "Offer every emoji in the picker";
+        emoji_size: u32 = 48, "Emoji size in pixels";
+        hyperlinks: bool = true, "Send the emoji name as the link text";
     }
-}
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(default)]
-pub struct FakeBadges {
-    pub enabled: bool,
-    /// Badge bitmask to show on your own profile (e.g. 64 = HypeSquad Bravery, 128 = Brilliance,
-    /// 256 = Balance, 512 = Early Supporter, 131072 = Verified Developer, 4194304 = Active Developer).
-    pub flags: i64,
-    /// Keep the badges your account really has (bitwise OR with `flags`).
-    pub keep_real: bool,
-}
+    // Messages I receive
+    message_logger: MessageLogger = false {
+        show_deleted: bool = true, "Keep deleted messages visible in the channel", "When off, they are only saved to the log.";
+        show_edits: bool = true, "Show earlier versions under edited messages";
+        ignore_self: bool = true, "Skip my own messages";
+        ignore_bots: bool = false, "Skip bots";
+        write_log: bool = true, "Save to the message log";
+        cache_size: usize = 5000, "Messages to remember", "A deleted message can only be shown if it was remembered first.";
+    }
+    block_keywords: BlockKeywords = false {
+        keywords: Vec<String> = Vec::new(), "Hide messages containing", "One word or phrase per line.";
+        use_regex: bool = false, "Treat them as regular expressions";
+        case_sensitive: bool = false, "Match upper and lower case exactly";
+        ignore_friends: bool = true, "Never hide messages from friends";
+    }
+    hide_users: HideUsers = false {
+        users: Vec<String> = Vec::new(), "User IDs to hide", "One per line. They aren't blocked and can't tell.";
+    }
+    no_blocked_messages: NoBlockedMessages = false {}
+    show_spam: ShowSpam = false {}
+    content_warning: ContentWarning = false {
+        words: Vec<String> = Vec::new(), "Put messages containing these behind a spoiler", "One word or phrase per line.";
+    }
+    reveal_spoilers: RevealSpoilers = false {}
+    sticker_blocker: StickerBlocker = false {
+        stickers: Vec<String> = Vec::new(), "Sticker IDs to hide", "One per line. Leave empty to hide all stickers.";
+    }
+    hide_edited: HideEdited = false {}
+    rickroll_warning: RickrollWarning = false {}
+    no_embeds: NoEmbeds = false {}
+    original_images: OriginalImages = false {
+        rewrite_gateway: bool = true, "Live messages";
+        rewrite_rest: bool = true, "History, pins and search";
+    }
+    hide_typing: HideTyping = false {}
 
-impl Default for FakeBadges {
-    fn default() -> Self {
-        FakeBadges {
-            enabled: false,
-            flags: 0,
-            keep_real: true,
-        }
+    // Notifications
+    keyword_notify: KeywordNotify = false {
+        keywords: Vec<String> = Vec::new(), "Words or phrases to watch for", "One per line.";
+        use_regex: bool = false, "Treat them as regular expressions";
+        case_sensitive: bool = false, "Match upper and lower case exactly";
+        ignore_self: bool = true, "Skip my own messages";
+        ignore_bots: bool = true, "Skip bots";
+        cooldown_secs: u64 = 30, "Seconds between notifications for the same word";
+    }
+    ghost_ping: GhostPing = false {
+        everyone: bool = false, "Include @everyone and @here";
+    }
+    relationship_notifier: RelationshipNotifier = false {
+        friends: bool = true, "When someone unfriends me";
+        friend_requests: bool = true, "When a friend request is cancelled or declined";
+        servers: bool = true, "When I'm removed from a server";
+        groups: bool = true, "When I'm removed from a group";
+    }
+    anti_ping: AntiPing = false {
+        everyone: bool = true, "Ignore @everyone and @here";
+        roles: bool = true, "Ignore role mentions";
+        users: Vec<String> = Vec::new(), "Ignore every mention from these user IDs", "One per line.";
+    }
+    ignore_calls: IgnoreCalls = false {
+        all: bool = false, "Ignore every call";
+        channels: Vec<String> = Vec::new(), "Ignore calls in these DM or group IDs", "One per line.";
+    }
+
+    // My status and profile
+    game_activity_toggle: GameActivityToggle = false {}
+    auto_dnd: AutoDnd = false {}
+    presence_tweaks: PresenceTweaks = false {
+        status: String = String::new(), "Force a status";
+        hide_spotify: bool = true, "Hide \"Listening to Spotify\"";
+        hide_custom_status: bool = false, "Hide my custom status";
+        hide_watching: bool = false, "Hide \"Watching\" activities";
+        hide_names: Vec<String> = Vec::new(), "Hide these games or apps", "One name per line, as Discord shows it.";
+    }
+    custom_rpc: CustomRpc = false {
+        kind: String = "playing".into(), "Kind of activity";
+        name: String = String::new(), "Name";
+        details: String = String::new(), "First line";
+        state: String = String::new(), "Second line";
+        elapsed: bool = false, "Show elapsed time";
+    }
+    fake_badges: FakeBadges = false {
+        flags: i64 = 0, "Badges to show", "Only you see these.";
+        keep_real: bool = true, "Keep the badges I really have";
+    }
+
+    // Cleaner Discord
+    declutter: Declutter = false {
+        profile_themes: bool = true, "Remove profile themes and effects";
+        decorations: bool = true, "Remove avatar decorations";
+        nameplates: bool = true, "Remove nameplates";
+        name_styles: bool = true, "Remove display name fonts and colours";
+        server_tags: bool = true, "Remove server tags";
+    }
+    clean_channel_names: CleanChannelNames = false {}
+    no_quests: NoQuests = false {
+        hide_api: bool = true, "Empty the quest list";
+        drop_events: bool = true, "Ignore live quest updates";
     }
 }
 
@@ -410,19 +331,15 @@ impl Config {
         Ok(())
     }
 
-    /// Plugin switches as plain JSON, for the `enable`/`disable`/`plugins` commands.
     pub fn plugin_enabled(&self, name: &str) -> Option<bool> {
-        let v = serde_json::to_value(&self.plugins).ok()?;
-        v.get(name)?.get("enabled")?.as_bool()
+        self.plugins.enabled(name)
     }
 
     pub fn set_plugin(&mut self, name: &str, on: bool) -> Result<()> {
-        let mut v = serde_json::to_value(&self.plugins)?;
-        let p = v
-            .get_mut(name)
-            .with_context(|| format!("no plugin named {name} (see `fishcord plugins`)"))?;
-        p["enabled"] = serde_json::Value::Bool(on);
-        self.plugins = serde_json::from_value(v)?;
+        *self
+            .plugins
+            .switch(name)
+            .with_context(|| format!("no plugin named {name} (see `fishcord plugins`)"))? = on;
         Ok(())
     }
 

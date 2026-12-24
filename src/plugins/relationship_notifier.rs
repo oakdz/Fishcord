@@ -5,7 +5,6 @@
 //! server or group DM (Vencord: RelationshipNotifier). Things you did yourself are not reported.
 
 use super::{Cx, Dispatch, Info, Plugin};
-use crate::config::Config;
 use crate::val::Val;
 
 pub struct RelationshipNotifier;
@@ -85,11 +84,9 @@ impl Plugin for RelationshipNotifier {
             tags: &["notifications", "friends"],
         }
     }
-    fn enabled(&self, cfg: &Config) -> bool {
-        cfg.plugins.relationship_notifier.enabled
-    }
-    fn uses_gateway(&self) -> bool {
-        true
+    fn wants_request(&self, method: &str, route: &str) -> bool {
+        // Blocking a friend removes them too. Only the request body tells a block from an invite.
+        method == "PUT" && route.starts_with("/users/@me/relationships/")
     }
     fn on_dispatch(&self, cx: &mut Cx, d: &mut Dispatch) {
         let (Some(t), Some(data)) = (d.event(), d.payload.get("d")) else {

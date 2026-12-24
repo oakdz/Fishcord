@@ -4,7 +4,6 @@
 //! Don't tell others you're typing (Vencord: SilentTyping).
 
 use super::{Cx, Info, Plugin, Reply, Request};
-use crate::config::Config;
 
 pub struct SilentTyping;
 
@@ -17,9 +16,6 @@ impl Plugin for SilentTyping {
             about: "Hide your typing indicator from others.",
             tags: &["privacy", "chat"],
         }
-    }
-    fn enabled(&self, cfg: &Config) -> bool {
-        cfg.plugins.silent_typing.enabled
     }
     fn on_request(&self, _cx: &mut Cx, req: &mut Request) -> Option<Reply> {
         let seg: Vec<&str> = req.route.trim_matches('/').split('/').collect();

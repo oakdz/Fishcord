@@ -98,38 +98,60 @@ fn serve(paths: Paths, shutdown: oneshot::Receiver<()>, set: &impl Fn(State)) ->
         };
         let app = App::new(paths, cfg, false)?;
         app.spawn_reloader();
-        tracing::info!("Fishcord listening on {listen}");
+        tracing::info!(
+            "Fishcord listening on {listen} (plugins: {})",
+            app.active_ids().join(", ")
+        );
         let server = tokio::spawn(proxy::serve(app.clone(), listener));
-        set(State::Hosted(app));
+        set(State::Hosted(app.clone()));
         tokio::select! {
             r = server => {
                 r??;
                 anyhow::bail!("the proxy stopped unexpectedly")
             }
             _ = shutdown => Ok(State::Stopped),
+            _ = app.quit.notified() => Ok(State::Stopped),
         }
     });
     runtime.shutdown_timeout(Duration::from_secs(2));
     end
 }
 
+/// Call the control API of whatever listens on `listen`. None if it isn't a Fishcord.
+fn call(listen: &str, method: &str, path: &str) -> Option<String> {
+    let addr = listen.parse().ok()?;
+    let wait = Duration::from_millis(500);
+    let mut s = TcpStream::connect_timeout(&addr, wait).ok()?;
+    s.set_read_timeout(Some(wait)).ok()?;
+    s.set_write_timeout(Some(wait)).ok()?;
+    let request = format!(
+        "{method} /fishcord/{path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+    );
+    s.write_all(request.as_bytes()).ok()?;
+    let mut reply = String::new();
+    s.take(4096).read_to_string(&mut reply).ok()?;
+    let (head, body) = reply.split_once("\r\n\r\n")?;
+    head.starts_with("HTTP/1.1 200").then(|| body.to_string())
+}
+
 /// Whether a Fishcord proxy answers on `listen`.
 pub fn healthy(listen: &str) -> bool {
-    let check = || -> Option<bool> {
-        let addr = listen.parse().ok()?;
-        let wait = Duration::from_millis(500);
-        let mut s = TcpStream::connect_timeout(&addr, wait).ok()?;
-        s.set_read_timeout(Some(wait)).ok()?;
-        s.set_write_timeout(Some(wait)).ok()?;
-        s.write_all(
-            b"GET /fishcord/health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
-        )
-        .ok()?;
-        let mut reply = String::new();
-        s.take(4096).read_to_string(&mut reply).ok()?;
-        Some(reply.starts_with("HTTP/1.1 200") && reply.ends_with("ok\n"))
-    };
-    check().unwrap_or(false)
+    call(listen, "GET", "health").as_deref() == Some("ok\n")
+}
+
+/// Ask the Fishcord on `listen` to quit and wait until it has. False if there was none.
+pub fn stop_running(listen: &str) -> Result<bool> {
+    if !healthy(listen) {
+        return Ok(false);
+    }
+    call(listen, "POST", "quit");
+    for _ in 0..50 {
+        if !healthy(listen) {
+            return Ok(true);
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    anyhow::bail!("the Fishcord on {listen} is still running")
 }
 
 /// Start another copy of this program (`gui`, `tray`) that outlives this one.
@@ -207,8 +229,11 @@ mod tests {
         assert!(matches!(wait(&second), State::Elsewhere));
         first.stop();
         assert!(!healthy(&cfg.listen));
+        assert!(!stop_running(&cfg.listen).unwrap(), "nothing there");
         let third = Host::start(paths, || {});
         assert!(matches!(wait(&third), State::Hosted(_)));
+        // Another process can ask it to quit.
+        assert!(stop_running(&cfg.listen).unwrap());
         drop(third);
 
         // A stranger on the port is an error, not "another Fishcord".

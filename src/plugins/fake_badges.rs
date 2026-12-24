@@ -40,10 +40,10 @@ impl Plugin for FakeBadges {
             name: "Fake Badges",
             vencord: "BadgeSpoofer",
             about: "Show custom badge flags on your own profile.",
-            tags: &["profile", "fun"],
+            tags: &["appearance", "fun"],
         }
     }
-    fn uses_gateway(&self) -> bool {
+    fn needs_reload(&self) -> bool {
         true
     }
     fn wants_response(&self, method: &str, route: &str) -> bool {
@@ -86,7 +86,7 @@ mod tests {
 
     #[test]
     fn or_and_replace() {
-        let mut u = Val::from_json(serde_json::json!({"id":"1","public_flags":64}));
+        let mut u = crate::plugins::testing::j(r#"{"id":"1","public_flags":64}"#);
         assert!(apply_flags(&mut u, 512, true));
         assert_eq!(u.at(&["public_flags"]).and_then(Val::as_i64), Some(576));
         assert!(!apply_flags(&mut u, 512, true));

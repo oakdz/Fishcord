@@ -4,21 +4,20 @@
 //! HTTPS requests to Discord's API (everything that isn't the gateway websocket).
 
 use crate::app::App;
-use crate::plugins::{Request as PReq, Response as PRes, route_of};
+use crate::net::{Dialer, strip_hop_by_hop};
+use crate::plugins::{self, route_of};
 use crate::val::Val;
 use anyhow::{Context, Result};
 use bytes::Bytes;
 use http_body_util::{BodyExt, Empty, Full, combinators::BoxBody};
-use hyper::body::Incoming;
+use hyper::body::{Body as _, Incoming};
 use hyper::client::conn::http1::SendRequest;
 use hyper::header::{self, HeaderMap, HeaderValue};
-use hyper::{Request, Response, StatusCode};
+use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
-use rustls::pki_types::ServerName;
 use std::convert::Infallible;
 use std::io::Read;
 use std::sync::Arc;
-use tokio::net::TcpStream;
 
 pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
 pub type Body = BoxBody<Bytes, BoxError>;
@@ -35,22 +34,10 @@ pub fn incoming(b: Incoming) -> Body {
     b.map_err(|e| Box::new(e) as BoxError).boxed()
 }
 
-const HOP_BY_HOP: &[&str] = &[
-    "connection",
-    "keep-alive",
-    "proxy-connection",
-    "proxy-authenticate",
-    "proxy-authorization",
-    "te",
-    "trailer",
-    "transfer-encoding",
-    "upgrade",
-];
-
-fn strip_hop_by_hop(h: &mut HeaderMap) {
-    for name in HOP_BY_HOP {
-        h.remove(*name);
-    }
+pub fn plain(status: StatusCode, text: &'static str) -> Response<Body> {
+    let mut r = Response::new(full(text));
+    *r.status_mut() = status;
+    r
 }
 
 fn is_json(h: &HeaderMap) -> bool {
@@ -62,28 +49,21 @@ fn is_json(h: &HeaderMap) -> bool {
 /// One kept-alive HTTPS connection to the real host, opened on first use and re-opened when it drops.
 pub struct Upstream {
     host: String,
-    tls: Arc<rustls::ClientConfig>,
+    dialer: Dialer,
     sender: tokio::sync::Mutex<Option<SendRequest<Body>>>,
 }
 
 impl Upstream {
-    pub fn new(host: String, tls: Arc<rustls::ClientConfig>) -> Upstream {
+    pub fn new(host: String, dialer: Dialer) -> Upstream {
         Upstream {
             host,
-            tls,
+            dialer,
             sender: tokio::sync::Mutex::new(None),
         }
     }
 
     async fn connect(&self) -> Result<SendRequest<Body>> {
-        let tcp = TcpStream::connect((self.host.as_str(), 443))
-            .await
-            .with_context(|| format!("connecting to {}", self.host))?;
-        tcp.set_nodelay(true).ok();
-        let name = ServerName::try_from(self.host.clone())?;
-        let tls = tokio_rustls::TlsConnector::from(self.tls.clone())
-            .connect(name, tcp)
-            .await?;
+        let tls = self.dialer.dial(&self.host).await?;
         let (sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(tls)).await?;
         tokio::spawn(async move {
             if let Err(e) = conn.await {
@@ -93,16 +73,52 @@ impl Upstream {
         Ok(sender)
     }
 
-    async fn send(&self, req: Request<Body>) -> Result<Response<Incoming>> {
-        let mut guard = self.sender.lock().await;
-        if guard.as_ref().is_none_or(|s| s.is_closed()) {
-            *guard = Some(self.connect().await?);
+    /// Send a request, on a fresh connection if Discord closed the old one in the meantime. That
+    /// is normal after a pause, and must not reach the client as a failed request.
+    async fn send(&self, mut req: Request<Body>) -> Result<Response<Incoming>> {
+        // A read without a body can be repeated even if the connection broke halfway.
+        let again = (matches!(*req.method(), Method::GET | Method::HEAD)
+            && req.body().is_end_stream())
+        .then(|| {
+            (
+                req.uri().clone(),
+                req.method().clone(),
+                req.headers().clone(),
+            )
+        });
+
+        let mut slot = self.sender.lock().await;
+        let mut fresh = false;
+        loop {
+            let ready = match slot.as_mut() {
+                Some(s) => s.ready().await.is_ok(),
+                None => false,
+            };
+            if !ready {
+                *slot = Some(self.connect().await?);
+                fresh = true;
+            }
+            let sender = slot.as_mut().context("no connection")?;
+            let mut error = match sender.try_send_request(req).await {
+                Ok(response) => return Ok(response),
+                Err(e) => e,
+            };
+            *slot = None;
+            if fresh {
+                return Err(error.into_error().into());
+            }
+            req = match (error.take_message(), &again) {
+                (Some(unsent), _) => unsent,
+                (None, Some((uri, method, headers))) => {
+                    let mut r = Request::new(empty());
+                    *r.uri_mut() = uri.clone();
+                    *r.method_mut() = method.clone();
+                    *r.headers_mut() = headers.clone();
+                    r
+                }
+                (None, None) => return Err(error.into_error().into()),
+            };
         }
-        let s = guard.as_mut().unwrap();
-        if s.ready().await.is_err() {
-            *guard = Some(self.connect().await?);
-        }
-        Ok(guard.as_mut().unwrap().send_request(req).await?)
     }
 }
 
@@ -112,15 +128,34 @@ pub async fn handle(
     req: Request<Incoming>,
 ) -> Result<Response<Body>, Infallible> {
     let what = format!("{} {}", req.method(), req.uri().path());
-    match forward(app, up, req).await {
-        Ok(r) => Ok(r),
-        Err(e) => {
-            tracing::warn!("{what}: {e:#}");
-            let mut r = Response::new(full("Fishcord could not reach Discord"));
-            *r.status_mut() = StatusCode::BAD_GATEWAY;
-            Ok(r)
+    Ok(forward(app, up, req).await.unwrap_or_else(|e| {
+        tracing::warn!("{what}: {e:#}");
+        plain(StatusCode::BAD_GATEWAY, "Fishcord could not reach Discord")
+    }))
+}
+
+fn local_reply(reply: plugins::Reply) -> Result<Response<Body>> {
+    let mut r = match reply.body {
+        Some(v) => {
+            let mut r = Response::new(full(serde_json::to_vec(&v)?));
+            r.headers_mut().insert(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("application/json"),
+            );
+            r
         }
-    }
+        None => Response::new(empty()),
+    };
+    *r.status_mut() = StatusCode::from_u16(reply.status)?;
+    Ok(r)
+}
+
+fn gunzip(data: &[u8]) -> Result<Bytes> {
+    let mut out = Vec::with_capacity(data.len() * 4);
+    flate2::read::MultiGzDecoder::new(data)
+        .read_to_end(&mut out)
+        .context("gzip response")?;
+    Ok(out.into())
 }
 
 async fn forward(
@@ -131,63 +166,57 @@ async fn forward(
     let (mut parts, body) = req.into_parts();
     let method = parts.method.as_str().to_string();
     let route = route_of(parts.uri.path());
+    let account = app.account_for(
+        parts
+            .headers
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok()),
+    );
 
-    let mut kept: Option<Bytes> = None;
-    let mut stream = Some(body);
-    let mut json = None;
-    if app.wants_request(&method, &route) && is_json(&parts.headers) {
-        let b = stream.take().unwrap().collect().await?.to_bytes();
-        json = serde_json::from_slice(&b).ok().map(Val::from_json);
-        kept = Some(b);
-    }
-
-    let mut preq = PReq {
+    // Read the body only if a plugin wants to see it; uploads stream straight through.
+    let read = app.wants_request(&method, &route) && is_json(&parts.headers);
+    let (kept, stream) = if read {
+        (Some(body.collect().await?.to_bytes()), None)
+    } else {
+        (None, Some(body))
+    };
+    let mut preq = plugins::Request {
         method,
         route,
-        body: json,
+        body: kept.as_deref().and_then(|b| serde_json::from_slice(b).ok()),
         body_changed: false,
     };
-    if let Some(reply) = app.on_request(&mut preq) {
-        let status = StatusCode::from_u16(reply.status).unwrap_or(StatusCode::NO_CONTENT);
-        let mut r = match reply.body {
-            Some(v) => {
-                let b = serde_json::to_vec(&v.to_json())?;
-                let mut r = Response::new(full(b));
-                r.headers_mut().insert(
-                    header::CONTENT_TYPE,
-                    HeaderValue::from_static("application/json"),
-                );
-                r
-            }
-            None => Response::new(empty()),
-        };
-        *r.status_mut() = status;
-        return Ok(r);
+    if let Some(reply) = app.on_request(&account, &mut preq) {
+        return local_reply(reply);
     }
 
-    let body_val = preq.body.take();
-    let out: Body = match (preq.body_changed, body_val, kept, stream) {
-        (true, Some(v), _, _) => {
-            let b = serde_json::to_vec(&v.to_json())?;
+    let out = match (preq.body.take(), kept, stream) {
+        (Some(v), _, _) if preq.body_changed => {
+            let b = serde_json::to_vec(&v)?;
             parts
                 .headers
                 .insert(header::CONTENT_LENGTH, HeaderValue::from(b.len()));
             full(b)
         }
-        (_, _, Some(b), _) => full(b),
-        (_, _, None, Some(s)) => incoming(s),
+        (_, Some(b), _) => full(b),
+        (_, None, Some(s)) => incoming(s),
         _ => empty(),
     };
 
     strip_hop_by_hop(&mut parts.headers);
-    let pq = parts
+    parts.uri = parts
         .uri
         .path_and_query()
-        .map(|p| p.as_str().to_string())
-        .unwrap_or_else(|| "/".into());
-    parts.uri = pq.parse()?;
+        .map_or("/", |p| p.as_str())
+        .parse()?;
     let wants_response = app.wants_response(&preq.method, &preq.route);
+    let client_takes_gzip = parts
+        .headers
+        .get(header::ACCEPT_ENCODING)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.contains("gzip"));
     if wants_response {
+        // Fishcord reads gzip only, so don't let Discord pick anything else.
         parts
             .headers
             .insert(header::ACCEPT_ENCODING, HeaderValue::from_static("gzip"));
@@ -197,38 +226,32 @@ async fn forward(
     let (mut rp, rb) = resp.into_parts();
     strip_hop_by_hop(&mut rp.headers);
 
-    if wants_response && rp.status.is_success() && is_json(&rp.headers) {
-        let raw = rb.collect().await?.to_bytes();
-        let gz = rp
-            .headers
-            .get(header::CONTENT_ENCODING)
-            .is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"gzip"));
-        let plain = if gz {
-            let mut out = Vec::new();
-            flate2::read::GzDecoder::new(&raw[..]).read_to_end(&mut out)?;
-            Bytes::from(out)
-        } else {
-            raw
-        };
-        let mut final_bytes = plain.clone();
-        if let Ok(j) = serde_json::from_slice::<serde_json::Value>(&plain) {
-            let mut pres = PRes {
-                status: rp.status.as_u16(),
-                body: Val::from_json(j),
-                changed: false,
-            };
-            app.on_response(&preq, &mut pres);
-            if pres.changed {
-                final_bytes = Bytes::from(serde_json::to_vec(&pres.body.to_json())?);
-                if let Ok(status) = StatusCode::from_u16(pres.status) {
-                    rp.status = status;
-                }
-            }
-        }
-        rp.headers.remove(header::CONTENT_ENCODING);
-        rp.headers
-            .insert(header::CONTENT_LENGTH, HeaderValue::from(final_bytes.len()));
-        return Ok(Response::from_parts(rp, full(final_bytes)));
+    let encoding = rp.headers.get(header::CONTENT_ENCODING);
+    let gzip = encoding.is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"gzip"));
+    let readable = gzip || encoding.is_none();
+    let rewrite = wants_response && readable && rp.status.is_success() && is_json(&rp.headers);
+    // Also unpack answers we only asked to be gzipped for our own sake.
+    let unpack = wants_response && gzip && !client_takes_gzip;
+    if !rewrite && !unpack {
+        return Ok(Response::from_parts(rp, incoming(rb)));
     }
-    Ok(Response::from_parts(rp, incoming(rb)))
+
+    let raw = rb.collect().await?.to_bytes();
+    let mut data = if gzip { gunzip(&raw)? } else { raw };
+    if rewrite && let Ok(body) = serde_json::from_slice::<Val>(&data) {
+        let mut pres = plugins::Response {
+            status: rp.status.as_u16(),
+            body,
+            changed: false,
+        };
+        app.on_response(&account, &preq, &mut pres);
+        if pres.changed {
+            data = serde_json::to_vec(&pres.body)?.into();
+            rp.status = StatusCode::from_u16(pres.status).unwrap_or(rp.status);
+        }
+    }
+    rp.headers.remove(header::CONTENT_ENCODING);
+    rp.headers
+        .insert(header::CONTENT_LENGTH, HeaderValue::from(data.len()));
+    Ok(Response::from_parts(rp, full(data)))
 }

@@ -1,17 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Fishcord contributors 2026.
 
-//! Reads the end of the message logger's file for the Messages page.
+//! Reads what the message logger saved, for `fishcord log` and the Messages page.
 
 use serde_json::Value;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 use std::time::SystemTime;
 
-/// How much of a big log is read; the newest entries are at the end.
+/// How much of a big log the window reads; the newest entries are at the end.
 const TAIL: u64 = 512 * 1024;
 
 pub struct Entry {
+    /// Local time.
     pub time: String,
     pub author: String,
     pub place: String,
@@ -37,23 +38,42 @@ impl Log {
             return;
         }
         self.seen = stamp;
-        self.entries = tail(path).map(|t| parse(&t)).unwrap_or_default();
+        self.entries = tail(path, TAIL).map(|t| parse(&t)).unwrap_or_default();
     }
 }
 
-fn tail(path: &Path) -> std::io::Result<String> {
+/// Every entry, newest first.
+pub fn read(path: &Path) -> std::io::Result<Vec<Entry>> {
+    match tail(path, u64::MAX) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        r => r.map(|t| parse(&t)),
+    }
+}
+
+fn tail(path: &Path, max: u64) -> std::io::Result<String> {
     let mut file = std::fs::File::open(path)?;
     let len = file.metadata()?.len();
-    let skip = len.saturating_sub(TAIL);
+    let skip = len.saturating_sub(max);
     file.seek(SeekFrom::Start(skip))?;
     let mut bytes = Vec::new();
-    file.take(TAIL).read_to_end(&mut bytes)?;
+    file.take(max).read_to_end(&mut bytes)?;
     let text = String::from_utf8_lossy(&bytes).into_owned();
     // The first line is most likely cut in half.
     Ok(match (skip, text.split_once('\n')) {
         (1.., Some((_, rest))) => rest.to_string(),
         _ => text,
     })
+}
+
+/// `2026-12-24T10:00:00Z` as a local date and time.
+fn local(utc: &str) -> String {
+    match chrono::DateTime::parse_from_rfc3339(utc) {
+        Ok(t) => t
+            .with_timezone(&chrono::Local)
+            .format("%Y-%m-%d %H:%M")
+            .to_string(),
+        Err(_) => utc.to_string(),
+    }
 }
 
 /// Newest first.
@@ -64,7 +84,7 @@ fn parse(text: &str) -> Vec<Entry> {
             let v: Value = serde_json::from_str(line).ok()?;
             let s = |k: &str| v[k].as_str().unwrap_or("").to_string();
             Some(Entry {
-                time: s("time").replace('T', " ").trim_end_matches('Z').into(),
+                time: local(&s("time")),
                 author: Some(s("author"))
                     .filter(|a| !a.is_empty())
                     .unwrap_or_else(|| "Unknown".into()),
@@ -95,6 +115,8 @@ mod tests {
         assert_eq!(e.len(), 2);
         assert!(e[0].edited && e[0].was == "old" && e[0].place == "Direct message");
         assert!(!e[1].edited && e[1].attachments == 1);
-        assert_eq!(e[1].time, "2026-12-24 10:00:00");
+        // Whatever the time zone, it is a date and a time to the minute.
+        assert_eq!(e[1].time.len(), "2026-12-24 10:00".len());
+        assert_eq!(local("yesterday"), "yesterday");
     }
 }

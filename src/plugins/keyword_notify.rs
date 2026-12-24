@@ -7,12 +7,11 @@
 //! or regular expressions even in busy servers where the client would not notify you. Each keyword
 //! has its own cooldown so one conversation does not turn into a notification storm.
 
-use super::{Cx, Dispatch, Info, Plugin};
+use super::{Cx, Dispatch, Info, Plugin, words};
 use crate::config::KeywordNotify as Settings;
 use crate::val::Val;
-use regex::RegexBuilder;
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 pub struct KeywordNotify {
@@ -29,39 +28,7 @@ impl Default for KeywordNotify {
 
 /// The first keyword found in `content`, if any.
 pub fn matching_keyword(content: &str, o: &Settings) -> Option<String> {
-    for raw in &o.keywords {
-        let kw = raw.trim();
-        if kw.is_empty() {
-            continue;
-        }
-        if o.use_regex {
-            let Ok(re) = RegexBuilder::new(kw)
-                .case_insensitive(!o.case_sensitive)
-                .build()
-            else {
-                continue;
-            };
-            if re.is_match(content) {
-                return Some(kw.to_string());
-            }
-        } else if o.case_sensitive {
-            if content.contains(kw) {
-                return Some(kw.to_string());
-            }
-        } else if content.to_lowercase().contains(&kw.to_lowercase()) {
-            return Some(kw.to_string());
-        }
-    }
-    None
-}
-
-fn snippet(s: &str, max: usize) -> String {
-    let flat: String = s.split_whitespace().collect::<Vec<_>>().join(" ");
-    if flat.chars().count() > max {
-        format!("{}…", flat.chars().take(max).collect::<String>())
-    } else {
-        flat
-    }
+    words::find(&o.keywords, o.use_regex, o.case_sensitive, content).map(str::to_string)
 }
 
 impl KeywordNotify {
@@ -82,7 +49,7 @@ impl KeywordNotify {
         let now = Instant::now();
         let cooldown = Duration::from_secs(o.cooldown_secs);
         {
-            let mut last = self.last.lock().unwrap();
+            let mut last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
             if let Some(prev) = last.get(&kw.to_lowercase())
                 && now.duration_since(*prev) < cooldown
             {
@@ -100,7 +67,7 @@ impl KeywordNotify {
             .unwrap_or_else(|| "a channel".into());
         Some((
             format!("Keyword: {kw}"),
-            format!("{who} in {place}: {}", snippet(content, 160)),
+            format!("{who} in {place}: {}", words::snippet(content, 160)),
         ))
     }
 }
@@ -114,9 +81,6 @@ impl Plugin for KeywordNotify {
             about: "Send a desktop notification when an incoming message contains one of your keywords.",
             tags: &["notifications", "chat"],
         }
-    }
-    fn uses_gateway(&self) -> bool {
-        true
     }
     fn on_dispatch(&self, cx: &mut Cx, d: &mut Dispatch) {
         if d.event() != Some("MESSAGE_CREATE") {

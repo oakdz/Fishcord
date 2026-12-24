@@ -13,10 +13,12 @@ use crate::config::{Config, Paths};
 use crate::state::Account;
 use crate::val::Val;
 
+mod alerts;
+mod cleanup;
 mod clear_urls;
 mod fake_badges;
 mod fake_nitro;
-mod game_activity;
+mod filters;
 mod hide_typing;
 mod keyword_notify;
 mod message_logger;
@@ -24,12 +26,15 @@ mod no_embeds;
 mod no_quests;
 mod no_track;
 mod original_images;
-mod presence_tweaks;
+mod outgoing;
+mod presence;
 mod relationship_notifier;
 mod silent_mentions;
 mod silent_read;
 mod silent_typing;
+mod text;
 mod unindent;
+mod words;
 
 pub struct Cx<'a> {
     pub cfg: &'a Config,
@@ -116,21 +121,51 @@ pub struct Info {
     pub id: &'static str,
     /// Display name.
     pub name: &'static str,
-    /// Closest Vencord / Testcord plugin, or "-" when Fishcord has no upstream counterpart.
+    /// Closest Vencord / Equicord / Testcord plugins, or "-" when there is no counterpart.
     pub vencord: &'static str,
     pub about: &'static str,
+    /// The first tag is the plugin's category.
     pub tags: &'static [&'static str],
 }
 
+/// The text of a message on its way out.
+pub struct Outgoing<'a> {
+    pub text: &'a str,
+    pub channel: u64,
+    /// False when an existing message is being edited.
+    pub new: bool,
+}
+
+/// A plugin implements the hooks it needs. `edits_text` / `on_text` and `reads_messages` /
+/// `on_message` cover the common cases wherever messages occur; the others see raw traffic.
 pub trait Plugin: Send + Sync {
     fn info(&self) -> Info;
-    fn enabled(&self, cfg: &Config) -> bool {
-        cfg.plugin_enabled(self.info().id).unwrap_or(false)
-    }
-    /// Whether this plugin needs the gateway decoded at all (decoding costs a little CPU).
-    fn uses_gateway(&self) -> bool {
+
+    /// The plugin changes something Discord only sends while connecting, so switching it needs a
+    /// reload (Ctrl+R / Cmd+R) to show fully.
+    fn needs_reload(&self) -> bool {
         false
     }
+
+    /// Whether `on_text` should see messages you send or edit.
+    fn edits_text(&self) -> bool {
+        false
+    }
+    /// Replacement text for a message you send or edit. None leaves it alone.
+    fn on_text(&self, _cx: &mut Cx, _out: &Outgoing) -> Option<String> {
+        None
+    }
+
+    /// Whether `on_message` should see incoming messages.
+    fn reads_messages(&self) -> bool {
+        false
+    }
+    /// One incoming message: live, from history, pins or search, or quoted inside another one.
+    /// Returns true if it was changed.
+    fn on_message(&self, _cx: &mut Cx, _msg: &mut Val) -> bool {
+        false
+    }
+
     /// Whether the request body (JSON) is needed for this route.
     fn wants_request(&self, _method: &str, _route: &str) -> bool {
         false
@@ -150,26 +185,170 @@ pub trait Plugin: Send + Sync {
     }
 }
 
+/// Plugin categories, in the order lists show them. A plugin's first tag is its category.
+pub const CATEGORIES: &[(&str, &str)] = &[
+    ("privacy", "Privacy"),
+    ("sending", "Messages you send"),
+    ("chat", "Messages you receive"),
+    ("media", "Media"),
+    ("notifications", "Notifications"),
+    ("status", "Your status"),
+    ("appearance", "Appearance"),
+];
+
+/// How to reload Discord, for plugins with `needs_reload`.
+pub const RELOAD_KEYS: &str = if cfg!(target_os = "macos") {
+    "Cmd+R"
+} else {
+    "Ctrl+R"
+};
+
+/// The values an option can have, with their names, if it is a fixed list.
+pub fn choices(id: &str, key: &str) -> Option<&'static [(&'static str, &'static str)]> {
+    Some(match (id, key) {
+        ("text_style", "style") => text::STYLES,
+        ("anonymise_files", "mode") => outgoing::MODES,
+        ("presence_tweaks", "status") => presence::STATUSES,
+        ("custom_rpc", "kind") => presence::KINDS,
+        _ => return None,
+    })
+}
+
+/// Every plugin, in the order they run. Alerts and blocking come before the message logger, which
+/// turns deletions into edits; everything that changes how a message looks comes after it.
 pub fn all() -> Vec<Box<dyn Plugin>> {
     vec![
+        // Answer or observe first.
         Box::new(no_track::NoTrack),
         Box::new(silent_typing::SilentTyping),
-        Box::new(unindent::Unindent),
-        Box::new(message_logger::MessageLogger::default()),
-        Box::new(fake_nitro::FakeNitro),
-        Box::new(relationship_notifier::RelationshipNotifier),
-        Box::new(game_activity::GameActivityToggle),
         Box::new(silent_read::SilentRead),
-        Box::new(original_images::OriginalImages),
-        Box::new(clear_urls::ClearUrls),
         Box::new(no_quests::NoQuests),
-        Box::new(presence_tweaks::PresenceTweaks),
+        Box::new(filters::NoBlockedMessages),
+        Box::new(alerts::GhostPing::default()),
+        Box::new(relationship_notifier::RelationshipNotifier),
         Box::new(keyword_notify::KeywordNotify::default()),
-        Box::new(silent_mentions::SilentMentions),
-        Box::new(fake_badges::FakeBadges),
-        Box::new(no_embeds::NoEmbeds),
+        Box::new(alerts::IgnoreCalls),
         Box::new(hide_typing::HideTyping),
+        // Incoming messages.
+        Box::new(message_logger::MessageLogger::default()),
+        Box::new(filters::BlockKeywords),
+        Box::new(filters::HideUsers),
+        Box::new(filters::AntiPing),
+        Box::new(filters::ShowSpam),
+        Box::new(filters::RevealSpoilers),
+        Box::new(filters::StickerBlocker),
+        Box::new(filters::HideEdited),
+        Box::new(filters::RickrollWarning),
+        Box::new(no_embeds::NoEmbeds),
+        Box::new(original_images::OriginalImages),
+        // Both directions, then outgoing text. The signature and emoji links go last so nothing
+        // restyles them.
+        Box::new(text::StripInvisible),
+        Box::new(clear_urls::ClearUrls),
+        Box::new(text::NormalizeLinks),
+        Box::new(filters::ContentWarning),
+        Box::new(unindent::Unindent),
+        Box::new(text::TextReplace),
+        Box::new(text::PolishWording),
+        Box::new(text::TextStyle),
+        Box::new(text::EmbeddableLinks),
+        Box::new(text::Signature),
+        Box::new(fake_nitro::FakeNitro),
+        Box::new(outgoing::SilentMessages),
+        Box::new(silent_mentions::SilentMentions),
+        Box::new(outgoing::AnonymiseFiles),
+        // Presence: see the game before hiding it, then add the custom activity.
+        Box::new(presence::AutoDnd),
+        Box::new(presence::GameActivityToggle),
+        Box::new(presence::PresenceTweaks),
+        Box::new(presence::CustomRpc),
+        // Profiles and lists.
+        Box::new(fake_badges::FakeBadges),
+        Box::new(cleanup::Declutter),
+        Box::new(cleanup::CleanChannelNames),
     ]
+}
+
+// ---- running a plugin's hooks ----------------------------------------------------------------------
+
+pub fn wants_request(p: &dyn Plugin, method: &str, route: &str) -> bool {
+    (p.edits_text() && is_message_write(method, route)) || p.wants_request(method, route)
+}
+
+pub fn wants_response(p: &dyn Plugin, method: &str, route: &str) -> bool {
+    (p.reads_messages() && is_message_read(method, route)) || p.wants_response(method, route)
+}
+
+pub fn request(p: &dyn Plugin, cx: &mut Cx, req: &mut Request) -> Option<Reply> {
+    if p.edits_text() && is_message_write(&req.method, &req.route) {
+        edit_text(p, cx, req);
+    }
+    p.on_request(cx, req)
+}
+
+fn edit_text(p: &dyn Plugin, cx: &mut Cx, req: &mut Request) -> Option<()> {
+    let channel = message_route_channel(&req.route)?;
+    let body = req.body.as_mut()?;
+    let text = body.str_at(&["content"]).filter(|t| !t.trim().is_empty())?;
+    let out = Outgoing {
+        text,
+        channel,
+        new: req.method == "POST",
+    };
+    let edited = p.on_text(cx, &out)?;
+    // Discord refuses messages over the limit; sending yours unedited beats losing it.
+    let limit = if cx.account.premium_type == 2 {
+        4000
+    } else {
+        2000
+    };
+    let len = edited.chars().count();
+    if edited == text || edited.trim().is_empty() || len > limit.max(text.chars().count()) {
+        return None;
+    }
+    body.set("content", Val::Str(edited));
+    req.body_changed = true;
+    Some(())
+}
+
+pub fn response(p: &dyn Plugin, cx: &mut Cx, req: &Request, res: &mut Response) {
+    if p.reads_messages() && is_message_read(&req.method, &req.route) {
+        res.changed |= each_message(&mut res.body, &mut |m| p.on_message(cx, m));
+    }
+    p.on_response(cx, req, res);
+}
+
+pub fn dispatch(p: &dyn Plugin, cx: &mut Cx, d: &mut Dispatch) {
+    if p.reads_messages() && matches!(d.event(), Some("MESSAGE_CREATE" | "MESSAGE_UPDATE")) {
+        let extra = std::mem::take(&mut d.extra);
+        if let Some(data) = d.data() {
+            d.changed |= each_message(data, &mut |m| p.on_message(cx, m));
+        }
+        // Payloads an earlier plugin added are messages too.
+        d.extra = extra;
+        for payload in &mut d.extra {
+            if payload.str_at(&["t"]) == Some("MESSAGE_UPDATE")
+                && let Some(data) = payload.get_mut("d")
+            {
+                each_message(data, &mut |m| p.on_message(cx, m));
+            }
+        }
+    }
+    p.on_dispatch(cx, d);
+}
+
+/// Call `f` for every message object in a tree, innermost (quoted, forwarded) first.
+pub fn each_message(root: &mut Val, f: &mut impl FnMut(&mut Val) -> bool) -> bool {
+    let mut changed = false;
+    walk_val(root, &mut |v| {
+        let message = v.str_at(&["content"]).is_some()
+            || v.get("attachments").is_some()
+            || v.get("embeds").is_some();
+        if message && f(v) {
+            changed = true;
+        }
+    });
+    changed
 }
 
 /// `/api/v9/channels/1/messages` → `/channels/1/messages`; other paths stay as they are.
@@ -206,6 +385,12 @@ pub fn is_message_write(method: &str, route: &str) -> bool {
     )
 }
 
+/// History, pins, search results and single messages.
+pub fn is_message_read(method: &str, route: &str) -> bool {
+    method == "GET"
+        && (route.contains("/messages") || route.ends_with("/pins") || route.contains("/search"))
+}
+
 /// Pass every JSON value in a tree to `f`, bottom-up free: `f` can replace or edit each value.
 pub fn walk_val(v: &mut Val, f: &mut impl FnMut(&mut Val)) {
     match v {
@@ -229,7 +414,7 @@ pub mod testing {
     use super::*;
 
     pub fn j(s: &str) -> Val {
-        Val::from_json(serde_json::from_str(s).unwrap())
+        serde_json::from_str(s).unwrap()
     }
 
     pub struct World {
@@ -279,7 +464,7 @@ pub mod testing {
             {
                 self.account.track(&t, &data);
             }
-            p.on_dispatch(&mut self.cx(), &mut d);
+            super::dispatch(p, &mut self.cx(), &mut d);
             d
         }
         pub fn request(
@@ -295,7 +480,7 @@ pub mod testing {
                 body: Some(j(body)),
                 body_changed: false,
             };
-            let reply = p.on_request(&mut self.cx(), &mut req);
+            let reply = super::request(p, &mut self.cx(), &mut req);
             (reply, req)
         }
         pub fn response(
@@ -316,7 +501,7 @@ pub mod testing {
                 body: j(body),
                 changed: false,
             };
-            p.on_response(&mut self.cx(), &req, &mut res);
+            super::response(p, &mut self.cx(), &req, &mut res);
             res
         }
         /// Deliver a GET response whose body plugins may read but not need to change.
@@ -332,7 +517,7 @@ pub mod testing {
                 body: body.clone(),
                 changed: false,
             };
-            p.on_response(&mut self.cx(), &req, &mut res);
+            super::response(p, &mut self.cx(), &req, &mut res);
         }
     }
 }
@@ -359,34 +544,85 @@ mod tests {
     }
 
     #[test]
-    fn ids_are_unique() {
-        let mut ids: Vec<_> = all().iter().map(|p| p.info().id).collect();
-        let n = ids.len();
-        ids.sort();
-        ids.dedup();
-        assert_eq!(ids.len(), n);
+    fn every_plugin_is_complete() {
         let cfg = Config::default();
+        let settings = serde_json::to_value(&cfg.plugins).unwrap();
+        let settings = settings.as_object().unwrap();
+        let mut seen = std::collections::HashSet::new();
         for p in all() {
+            let i = p.info();
+            assert!(seen.insert(i.id), "{} is listed twice", i.id);
+            assert!(settings.contains_key(i.id), "{} has no settings", i.id);
+            assert!(!i.name.is_empty() && i.about.ends_with('.'), "{}", i.id);
             assert!(
-                cfg.plugin_enabled(p.info().id).is_some(),
-                "{} has no config section",
-                p.info().id
+                !i.about.contains('\t'),
+                "{}: the control API is tab-separated",
+                i.id
+            );
+            assert!(
+                CATEGORIES.iter().any(|(c, _)| i.tags.first() == Some(c)),
+                "{} has no category",
+                i.id
             );
         }
+        assert_eq!(seen.len(), settings.len(), "settings without a plugin");
     }
 
     #[test]
-    fn info_fields_are_filled() {
-        for p in all() {
-            let i = p.info();
-            assert!(!i.name.is_empty(), "{} has no name", i.id);
-            assert!(!i.about.is_empty(), "{} has no description", i.id);
-            assert!(!i.tags.is_empty(), "{} has no tags", i.id);
-            assert!(
-                i.about.ends_with('.'),
-                "{} description should end with a period",
-                i.id
-            );
+    fn defaults_are_valid_choices() {
+        let settings = serde_json::to_value(Config::default().plugins).unwrap();
+        for (id, section) in settings.as_object().unwrap() {
+            for (key, value) in section.as_object().unwrap() {
+                if let Some(list) = choices(id, key) {
+                    let value = value.as_str().unwrap();
+                    assert!(list.iter().any(|(v, _)| *v == value), "{id}.{key}");
+                }
+            }
+        }
+    }
+
+    /// With everything on at once, plugins must not trip over odd or partial payloads.
+    #[test]
+    fn all_plugins_survive_odd_traffic() {
+        let mut w = testing::World::new();
+        w.cfg.plugins.message_logger.write_log = false;
+        w.account.user_id = Some(1);
+        for (t, d) in [
+            ("MESSAGE_CREATE", "null"),
+            ("MESSAGE_CREATE", "[]"),
+            (
+                "MESSAGE_CREATE",
+                r#"{"id":1,"content":null,"author":null,"attachments":null,"embeds":{}}"#,
+            ),
+            ("MESSAGE_UPDATE", r#"{"id":"1","embeds":[{}],"poll":5}"#),
+            ("MESSAGE_DELETE", "{}"),
+            ("MESSAGE_DELETE_BULK", r#"{"ids":[null,"x",3]}"#),
+            ("CALL_CREATE", r#"{"channel_id":"1","ringing":null}"#),
+            ("CHANNEL_UPDATE", r#"{"type":0,"name":""}"#),
+            ("TYPING_START", "5"),
+            ("USER_UPDATE", r#"{"id":"1"}"#),
+        ] {
+            for p in all() {
+                w.dispatch(p.as_ref(), &format!(r#"{{"op":0,"t":"{t}","d":{d}}}"#));
+            }
+        }
+        for body in [
+            "null",
+            "[]",
+            "{}",
+            r#"{"content":5}"#,
+            r#"{"content":"","attachments":[null]}"#,
+        ] {
+            for p in all() {
+                w.request(p.as_ref(), "POST", "/channels/1/messages", body);
+                w.request(p.as_ref(), "POST", "/channels/1/attachments", body);
+                w.response(p.as_ref(), "GET", "/channels/1/messages", body);
+                w.response(p.as_ref(), "GET", "/users/1/profile", body);
+                for op in [2, 3] {
+                    let mut v = testing::j(&format!(r#"{{"op":{op},"d":{body}}}"#));
+                    p.on_send(&mut w.cx(), &mut v);
+                }
+            }
         }
     }
 }

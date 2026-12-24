@@ -5,6 +5,8 @@
 //! page and handy from curl for scripting. Only non-CONNECT requests to `/fishcord/*` reach here.
 //!
 //! - `GET /fishcord/plugins` -> tab-separated `id, name, description, enabled(0|1)` lines
+//! - `GET /fishcord/health` -> `ok`
+//! - `POST /fishcord/quit` -> stops this Fishcord
 //! - `POST /fishcord/toggle?id=<plugin>&enabled=0|1` -> toggles (or sets) a plugin, saves config live
 
 use crate::app::App;
@@ -40,7 +42,7 @@ pub fn plugins_listing(app: &App) -> String {
     let mut out = String::new();
     for p in &app.plugins {
         let info = p.info();
-        let on = if p.enabled(&cfg) { 1 } else { 0 };
+        let on = u8::from(cfg.plugin_enabled(info.id) == Some(true));
         out.push_str(&format!(
             "{}\t{}\t{}\t{on}\n",
             info.id, info.name, info.about
@@ -85,6 +87,14 @@ async fn handle_inner(app: Arc<App>, req: Request<Incoming>) -> Result<Response<
     match (req.method().as_str(), path.as_str()) {
         ("GET", "/fishcord/plugins") => Ok(text(StatusCode::OK, plugins_listing(&app))),
         ("GET", "/fishcord/health") => Ok(text(StatusCode::OK, "ok\n")),
+        ("POST", "/fishcord/quit") => {
+            // After the answer has gone out.
+            tokio::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                app.quit.notify_one();
+            });
+            Ok(text(StatusCode::OK, "bye\n"))
+        }
         ("POST", "/fishcord/toggle") => {
             let id = query_value(&query, "id").ok_or_else(|| anyhow::anyhow!("missing id"))?;
             let enabled = query_value(&query, "enabled").map(|v| matches!(v, "1" | "true" | "on"));

@@ -61,13 +61,15 @@ impl AshTray {
         })();
         match r {
             Ok(true) => {
-                let gateway = plugins::all()
-                    .iter()
-                    .any(|p| p.info().id == id && p.uses_gateway());
-                if gateway {
+                if let Some(p) = plugins::all().iter().find(|p| p.info().id == id)
+                    && p.needs_reload()
+                {
                     notify::desktop(
-                        &format!("{id} on"),
-                        "Takes effect when Discord reconnects: press Ctrl+R in Discord.",
+                        &format!("{} is on", p.info().name),
+                        &format!(
+                            "Press {} in Discord to see it everywhere.",
+                            plugins::RELOAD_KEYS
+                        ),
                     );
                 }
             }
@@ -141,22 +143,13 @@ impl ksni::Tray for AshTray {
     }
 
     fn tool_tip(&self) -> ksni::ToolTip {
-        let on: Vec<&str> = plugins::all()
+        let on = plugins::all()
             .iter()
-            .filter(|p| p.enabled(&self.cfg))
-            .map(|p| p.info().id)
-            .collect();
+            .filter(|p| self.cfg.plugin_enabled(p.info().id) == Some(true))
+            .count();
         ksni::ToolTip {
             title: "Fishcord".into(),
-            description: format!(
-                "{}\nPlugins: {}",
-                self.status_line(),
-                if on.is_empty() {
-                    "none".into()
-                } else {
-                    on.join(", ")
-                }
-            ),
+            description: format!("{}\n{on} plugins on", self.status_line()),
             ..Default::default()
         }
     }
@@ -232,16 +225,28 @@ impl ksni::Tray for AshTray {
         );
         items.push(MenuItem::Separator);
 
-        let plugin_items = plugins::all()
-            .into_iter()
-            .map(|p| {
-                let info = p.info();
-                let id = info.id;
-                CheckmarkItem {
-                    // dbusmenu treats `_` as a mnemonic marker; `__` shows one.
-                    label: id.replace('_', "__"),
-                    checked: p.enabled(&self.cfg),
-                    activate: Box::new(move |t: &mut Self| t.toggle_plugin(id)),
+        let all = plugins::all();
+        let plugin_items = plugins::CATEGORIES
+            .iter()
+            .map(|(tag, title)| {
+                let submenu = all
+                    .iter()
+                    .map(|p| p.info())
+                    .filter(|i| i.tags[0] == *tag)
+                    .map(|info| {
+                        let id = info.id;
+                        CheckmarkItem {
+                            label: info.name.into(),
+                            checked: self.cfg.plugin_enabled(id) == Some(true),
+                            activate: Box::new(move |t: &mut Self| t.toggle_plugin(id)),
+                            ..Default::default()
+                        }
+                        .into()
+                    })
+                    .collect();
+                SubMenu {
+                    label: title.to_string(),
+                    submenu,
                     ..Default::default()
                 }
                 .into()
@@ -340,9 +345,9 @@ pub async fn run(paths: Paths) -> Result<()> {
                 app.spawn_reloader();
                 tracing::info!("Fishcord listening on {listen}");
                 tokio::spawn(async move {
-                    if let Err(e) = proxy::serve(app, listener).await {
-                        tracing::error!("proxy stopped: {e:#}");
-                        notify::desktop("Fishcord", &format!("The proxy stopped: {e:#}"));
+                    tokio::select! {
+                        _ = proxy::serve(app.clone(), listener) => {}
+                        _ = app.quit.notified() => std::process::exit(0),
                     }
                 });
                 Proxy::Hosted
@@ -362,6 +367,7 @@ pub async fn run(paths: Paths) -> Result<()> {
         }
     };
 
+    let hosted = proxy == Proxy::Hosted;
     let tray = AshTray {
         paths: paths.clone(),
         listen,
@@ -371,11 +377,15 @@ pub async fn run(paths: Paths) -> Result<()> {
     };
     // Don't fail if no tray host is up yet (e.g. started at login before the panel): register
     // as soon as one appears.
-    let handle = tray
-        .assume_sni_available(true)
-        .spawn()
-        .await
-        .context("starting the tray icon (is D-Bus running?)")?;
+    let handle = match tray.assume_sni_available(true).spawn().await {
+        Ok(handle) => handle,
+        Err(e) if hosted => {
+            // Discord depends on the proxy, not on its icon.
+            tracing::warn!("no tray icon ({e}). The proxy keeps running; `fishcord stop` ends it");
+            return std::future::pending().await;
+        }
+        Err(e) => return Err(e).context("starting the tray icon (is D-Bus running?)"),
+    };
 
     // Keep the menu in step with changes made elsewhere: the config file, the service, autostart.
     let mtime = |p: &std::path::Path| -> Option<SystemTime> {

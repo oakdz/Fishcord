@@ -7,25 +7,10 @@
 //! array in gateway events and message history leaves the message text, attachments and reply
 //! reference intact. Nothing is sent back to Discord.
 
-use super::{Cx, Dispatch, Info, Plugin, Request, Response, walk_val};
+use super::{Cx, Info, Plugin};
 use crate::val::Val;
 
 pub struct NoEmbeds;
-
-fn strip_embeds_in(node: &mut Val) -> bool {
-    let mut changed = false;
-    walk_val(node, &mut |v| {
-        let Val::Map(_) = v else { return };
-        let Some(embeds) = v.get("embeds").map(Val::as_list) else {
-            return;
-        };
-        if !embeds.is_empty() {
-            v.set("embeds", Val::List(Vec::new()));
-            changed = true;
-        }
-    });
-    changed
-}
 
 impl Plugin for NoEmbeds {
     fn info(&self) -> Info {
@@ -37,32 +22,11 @@ impl Plugin for NoEmbeds {
             tags: &["media", "privacy"],
         }
     }
-    fn uses_gateway(&self) -> bool {
+    fn reads_messages(&self) -> bool {
         true
     }
-    fn wants_response(&self, method: &str, route: &str) -> bool {
-        method == "GET"
-            && (route.contains("/messages")
-                || route.ends_with("/pins")
-                || route.contains("/search"))
-    }
-    fn on_response(&self, _cx: &mut Cx, _req: &Request, res: &mut Response) {
-        if strip_embeds_in(&mut res.body) {
-            res.changed = true;
-        }
-    }
-    fn on_dispatch(&self, cx: &mut Cx, d: &mut Dispatch) {
-        if !cx.cfg.plugins.no_embeds.enabled {
-            return;
-        }
-        if !matches!(d.event(), Some("MESSAGE_CREATE" | "MESSAGE_UPDATE")) {
-            return;
-        }
-        if let Some(data) = d.data()
-            && strip_embeds_in(data)
-        {
-            d.changed = true;
-        }
+    fn on_message(&self, _cx: &mut Cx, msg: &mut Val) -> bool {
+        msg.clear_list("embeds")
     }
 }
 

@@ -8,6 +8,7 @@
 use crate::app::App;
 use crate::codec::{Codec, Inflater};
 use crate::config::{Config, Paths};
+use crate::val::Val;
 use anyhow::{Context, Result, bail};
 use futures_util::StreamExt;
 use http_body_util::BodyExt;
@@ -32,7 +33,7 @@ const COMBOS: &[&str] = &[
 
 /// Open a CONNECT tunnel through the proxy and do TLS trusting ONLY the local CA, so the check fails
 /// unless Fishcord really intercepted the connection.
-async fn via_proxy(
+pub(crate) async fn via_proxy(
     proxy: &str,
     host: &str,
     only_ca: Arc<rustls::ClientConfig>,
@@ -59,22 +60,29 @@ async fn via_proxy(
         .await?)
 }
 
+/// A TLS client that trusts one CA and nothing else.
+pub(crate) fn trusting(
+    ca: rustls::pki_types::CertificateDer<'static>,
+) -> Result<Arc<rustls::ClientConfig>> {
+    let mut roots = rustls::RootCertStore::empty();
+    roots.add(ca)?;
+    let mut c = rustls::ClientConfig::builder_with_provider(Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()?
+    .with_root_certificates(roots)
+    .with_no_client_auth();
+    c.alpn_protocols = vec![b"http/1.1".to_vec()];
+    Ok(Arc::new(c))
+}
+
 pub async fn run(paths: Paths) -> Result<()> {
     let app = App::new(paths, Config::default(), true)?;
     let listener = crate::proxy::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?.to_string();
     tokio::spawn(crate::proxy::serve(app.clone(), listener));
 
-    let mut roots = rustls::RootCertStore::empty();
-    roots.add(app.ca.ca_der.clone())?;
-    let mut cc = rustls::ClientConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()?
-    .with_root_certificates(roots)
-    .with_no_client_auth();
-    cc.alpn_protocols = vec![b"http/1.1".to_vec()];
-    let only_ca = Arc::new(cc);
+    let only_ca = trusting(app.ca.ca_der.clone())?;
     let mut failed = 0;
 
     // REST through the proxy.
@@ -124,8 +132,8 @@ pub async fn run(paths: Paths) -> Result<()> {
                 };
                 if let Some(plain) = inflater.push(&data)? {
                     let v = codec.decode(&plain)?;
-                    let op = v.get("op").and_then(|o| o.as_i64());
-                    let hb = v.at(&["d", "heartbeat_interval"]).and_then(|h| h.as_i64());
+                    let op = v.op();
+                    let hb = v.at(&["d", "heartbeat_interval"]).and_then(Val::as_i64);
                     let _ = ws.close(None).await;
                     return match (op, hb) {
                         (Some(10), Some(ms)) => anyhow::Ok(ms),

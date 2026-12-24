@@ -14,6 +14,8 @@ pub mod codec;
 pub mod config;
 #[cfg(target_os = "linux")]
 pub mod desktop;
+#[cfg(test)]
+mod e2e;
 pub mod etf;
 #[cfg(target_os = "linux")]
 pub mod gate;
@@ -28,6 +30,8 @@ pub mod icon;
 pub mod launch;
 #[cfg(target_os = "macos")]
 pub mod macos;
+pub mod message_log;
+pub mod net;
 pub mod notify;
 pub mod plugins;
 pub mod proxy;

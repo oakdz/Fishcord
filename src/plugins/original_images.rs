@@ -53,9 +53,6 @@ impl Plugin for OriginalImages {
             tags: &["media", "performance"],
         }
     }
-    fn uses_gateway(&self) -> bool {
-        true
-    }
     fn wants_response(&self, method: &str, _route: &str) -> bool {
         method == "GET"
     }

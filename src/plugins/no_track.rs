@@ -4,7 +4,6 @@
 //! Blocks Discord's analytics and crash reporting (Vencord: NoTrack).
 
 use super::{Cx, Info, Plugin, Reply, Request};
-use crate::config::Config;
 
 pub struct NoTrack;
 
@@ -23,9 +22,6 @@ impl Plugin for NoTrack {
             about: "Block Discord's analytics and crash reports.",
             tags: &["privacy"],
         }
-    }
-    fn enabled(&self, cfg: &Config) -> bool {
-        cfg.plugins.no_track.enabled
     }
     fn on_request(&self, _cx: &mut Cx, req: &mut Request) -> Option<Reply> {
         is_tracking(&req.method, &req.route).then(Reply::no_content)

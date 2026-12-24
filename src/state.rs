@@ -19,6 +19,8 @@ pub struct Account {
     pub group_names: HashMap<u64, String>,
     pub channel_names: HashMap<u64, String>,
     pub user_names: HashMap<u64, String>,
+    /// Discord's relationship types: 1 friend, 2 blocked, 3 and 4 friend requests.
+    relationships: HashMap<u64, i64>,
     self_actions: HashMap<String, Instant>,
 }
 
@@ -38,6 +40,20 @@ impl Account {
             .get(&user)
             .cloned()
             .unwrap_or_else(|| format!("user {user}"))
+    }
+
+    fn relationship(&mut self, r: &Val) {
+        if let (Some(id), Some(kind)) = (r.id_at(&["id"]), r.get("type").and_then(Val::as_i64)) {
+            self.relationships.insert(id, kind);
+        }
+    }
+
+    pub fn is_friend(&self, id: u64) -> bool {
+        self.relationships.get(&id) == Some(&1)
+    }
+
+    pub fn is_blocked(&self, id: u64) -> bool {
+        self.relationships.get(&id) == Some(&2)
     }
 
     fn user(&mut self, u: &Val) {
@@ -132,6 +148,11 @@ impl Account {
     pub fn track(&mut self, t: &str, d: &Val) {
         match t {
             "READY" => {
+                // Everything arrives again, possibly for another account: start clean.
+                *self = Account {
+                    self_actions: std::mem::take(&mut self.self_actions),
+                    ..Account::default()
+                };
                 if let Some(u) = d.get("user") {
                     self.user_id = u.id_at(&["id"]);
                     self.premium_type = u.at(&["premium_type"]).and_then(Val::as_i64).unwrap_or(0);
@@ -151,6 +172,7 @@ impl Account {
                     self.private_channel(c);
                 }
                 for r in d.get("relationships").map(Val::as_list).unwrap_or_default() {
+                    self.relationship(r);
                     if let Some(u) = r.get("user") {
                         self.user(u);
                     }
@@ -197,7 +219,13 @@ impl Account {
                     }
                 }
             }
+            "RELATIONSHIP_REMOVE" => {
+                if let Some(id) = d.id_at(&["id"]) {
+                    self.relationships.remove(&id);
+                }
+            }
             "RELATIONSHIP_ADD" => {
+                self.relationship(d);
                 if let Some(u) = d.get("user") {
                     self.user(u);
                 }
@@ -248,7 +276,7 @@ mod tests {
     use super::*;
 
     fn j(s: &str) -> Val {
-        Val::from_json(serde_json::from_str(s).unwrap())
+        serde_json::from_str(s).unwrap()
     }
 
     #[test]
@@ -267,6 +295,24 @@ mod tests {
         assert_eq!(a.guild_names[&10], "Ember");
         assert_eq!(a.group_names[&20], "bo");
         assert_eq!(a.name_of(3), "Ex");
+    }
+
+    #[test]
+    fn switching_accounts_forgets_the_old_one() {
+        let mut a = Account::default();
+        a.record_request("DELETE", "/users/@me/guilds/55", None);
+        a.track(
+            "READY",
+            &j(r#"{"user":{"id":"1","premium_type":2},"guilds":[{"id":"10"}],"relationships":[{"id":"3","type":2}]}"#),
+        );
+        assert!(a.is_blocked(3) && a.premium_type == 2);
+        a.track("READY", &j(r#"{"user":{"id":"2"}}"#));
+        assert!(a.is_me(Some(2)) && !a.is_blocked(3) && a.premium_type == 0);
+        assert!(a.did_myself("guild:55"));
+        a.track("RELATIONSHIP_ADD", &j(r#"{"id":"4","type":1}"#));
+        assert!(a.is_friend(4));
+        a.track("RELATIONSHIP_REMOVE", &j(r#"{"id":"4","type":1}"#));
+        assert!(!a.is_friend(4));
     }
 
     #[test]

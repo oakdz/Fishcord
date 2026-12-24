@@ -5,81 +5,131 @@
 
 use crate::ca::Authority;
 use crate::config::{Config, Paths};
+use crate::net::Dialer;
 use crate::plugins::{self, Cx, Dispatch, Plugin, Reply, Request, Response};
 use crate::state::Account;
 use crate::val::Val;
-use anyhow::Result;
-use std::sync::{Arc, Mutex, RwLock};
+use anyhow::{Context, Result};
+use std::collections::HashMap;
+use std::hash::BuildHasher;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 use std::time::{Duration, SystemTime};
 use tokio::sync::watch;
 
+/// The config with the plugins it switches on, worked out once per change instead of per message.
+struct Live {
+    cfg: Arc<Config>,
+    /// Indices into `App::plugins`, in running order.
+    on: Vec<usize>,
+}
+
+impl Live {
+    fn new(cfg: Config, plugins: &[Box<dyn Plugin>]) -> Arc<Live> {
+        let on = plugins
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| cfg.plugins.enabled(p.info().id) == Some(true))
+            .map(|(i, _)| i)
+            .collect();
+        Arc::new(Live {
+            cfg: Arc::new(cfg),
+            on,
+        })
+    }
+}
+
+/// What Fishcord knows about a signed-in account, shared by its gateway and API connections.
+pub type AccountRef = Arc<Mutex<Account>>;
+
+/// A plugin that panicked must not take the whole proxy down with a poisoned lock.
+pub fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Accounts by (hashed) token, so two clients signed in to different accounts don't mix.
+#[derive(Default)]
+struct Accounts {
+    by_token: HashMap<u64, AccountRef>,
+    latest: AccountRef,
+    hasher: std::hash::RandomState,
+}
+
 pub struct App {
     pub paths: Paths,
-    cfg: RwLock<Arc<Config>>,
-    pub account: Mutex<Account>,
+    live: RwLock<Arc<Live>>,
+    accounts: Mutex<Accounts>,
     pub plugins: Vec<Box<dyn Plugin>>,
     pub ca: Arc<Authority>,
     pub server_tls: Arc<rustls::ServerConfig>,
-    pub upstream_tls: Arc<rustls::ClientConfig>,
+    pub upstream: Dialer,
     /// Bumped on every config reload.
     pub reloads: watch::Sender<u64>,
-    /// Decode (and re-encode) the gateway even when no plugin needs it (self-test).
-    pub force_decode: bool,
+    /// Re-encode every gateway payload even when no plugin changed it (self-test).
+    pub force_encode: bool,
     pub stats: Stats,
+    /// Another Fishcord (`fishcord stop`, the window) asked this one to quit.
+    pub quit: tokio::sync::Notify,
 }
 
 #[derive(Default)]
 pub struct Stats {
     pub decoded: std::sync::atomic::AtomicU64,
     pub undecodable: std::sync::atomic::AtomicU64,
-}
-
-pub fn upstream_tls(
-    extra_root: Option<rustls::pki_types::CertificateDer<'static>>,
-) -> Arc<rustls::ClientConfig> {
-    let mut roots = rustls::RootCertStore::empty();
-    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-    if let Some(r) = extra_root {
-        let _ = roots.add(r);
-    }
-    let mut c = rustls::ClientConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()
-    .expect("TLS versions")
-    .with_root_certificates(roots)
-    .with_no_client_auth();
-    c.alpn_protocols = vec![b"http/1.1".to_vec()];
-    Arc::new(c)
+    /// The last client to connect refused the local CA.
+    pub untrusted: std::sync::atomic::AtomicBool,
 }
 
 impl App {
-    pub fn new(paths: Paths, cfg: Config, force_decode: bool) -> Result<Arc<App>> {
+    pub fn new(paths: Paths, cfg: Config, force_encode: bool) -> Result<Arc<App>> {
+        Self::with_upstream(paths, cfg, force_encode, Dialer::new(None))
+    }
+
+    pub fn with_upstream(
+        paths: Paths,
+        cfg: Config,
+        force_encode: bool,
+        upstream: Dialer,
+    ) -> Result<Arc<App>> {
         let ca = Arc::new(Authority::load_or_create(&paths.data)?);
         ca.write_bundle(&paths.ca_bundle())?;
         let server_tls = ca.server_config();
+        let plugins = plugins::all();
         Ok(Arc::new(App {
             paths,
-            cfg: RwLock::new(Arc::new(cfg)),
-            account: Mutex::new(Account::default()),
-            plugins: plugins::all(),
+            live: RwLock::new(Live::new(cfg, &plugins)),
+            accounts: Mutex::default(),
+            plugins,
             ca,
             server_tls,
-            upstream_tls: upstream_tls(None),
+            upstream,
             reloads: watch::channel(0).0,
-            force_decode,
+            force_encode,
             stats: Stats::default(),
+            quit: tokio::sync::Notify::new(),
         }))
     }
 
+    // ---- config ----------------------------------------------------------------------------------
+
+    fn live(&self) -> Arc<Live> {
+        self.live
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
     pub fn cfg(&self) -> Arc<Config> {
-        self.cfg.read().unwrap().clone()
+        self.live().cfg.clone()
+    }
+
+    pub fn set_cfg(&self, cfg: Config) {
+        *self.live.write().unwrap_or_else(PoisonError::into_inner) = Live::new(cfg, &self.plugins);
+        self.reloads.send_modify(|n| *n += 1);
     }
 
     /// Toggle (or set) a plugin at runtime: update the live config, save it to disk and notify
-    /// gateway connections. Used by `fishcord enable/disable` and the in-client settings page.
+    /// gateway connections. Used by the in-client settings page.
     pub fn set_plugin_enabled(&self, name: &str, on: Option<bool>) -> Result<bool> {
-        use anyhow::Context;
         // Start from the file: the window or CLI may have saved something the reloader hasn't seen yet.
         let mut cfg = Config::load(&self.paths.config).unwrap_or_else(|_| (*self.cfg()).clone());
         let current = cfg
@@ -88,28 +138,30 @@ impl App {
         let value = on.unwrap_or(!current);
         cfg.set_plugin(name, value)?;
         cfg.save(&self.paths.config)?;
-        *self.cfg.write().unwrap() = Arc::new(cfg);
-        self.reloads.send_modify(|n| *n += 1);
+        self.set_cfg(cfg);
         Ok(value)
     }
 
     /// Re-read config.toml whenever it changes (checked every 2 s).
     pub fn spawn_reloader(self: &Arc<Self>) {
-        let app = self.clone();
+        // Hold the app weakly, or a stopped proxy would keep reloading for ever.
+        let weak = Arc::downgrade(self);
+        let path = self.paths.config.clone();
         tokio::spawn(async move {
-            let mtime = |p: &std::path::Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
-            let mut last: Option<SystemTime> = mtime(&app.paths.config);
+            let mtime = || -> Option<SystemTime> { std::fs::metadata(&path).ok()?.modified().ok() };
+            let mut last = mtime();
             loop {
                 tokio::time::sleep(Duration::from_secs(2)).await;
-                let now = mtime(&app.paths.config);
+                let Some(app) = weak.upgrade() else { return };
+                let now = mtime();
                 if now == last {
                     continue;
                 }
                 last = now;
-                match Config::load(&app.paths.config) {
+                match Config::load(&path) {
+                    Ok(c) if c == *app.cfg() => {}
                     Ok(c) => {
-                        *app.cfg.write().unwrap() = Arc::new(c);
-                        app.reloads.send_modify(|n| *n += 1);
+                        app.set_cfg(c);
                         tracing::info!("config reloaded");
                     }
                     Err(e) => tracing::warn!("config not reloaded: {e:#}"),
@@ -118,75 +170,95 @@ impl App {
         });
     }
 
-    fn active<'a>(&'a self, cfg: &'a Config) -> impl Iterator<Item = &'a dyn Plugin> {
-        self.plugins
-            .iter()
-            .map(|p| p.as_ref())
-            .filter(move |p| p.enabled(cfg))
+    // ---- accounts --------------------------------------------------------------------------------
+
+    /// The account a gateway connection signs in to.
+    pub fn sign_in(&self, token: &str) -> AccountRef {
+        let mut a = lock(&self.accounts);
+        let key = a.hasher.hash_one(token);
+        let account = a.by_token.entry(key).or_default().clone();
+        a.latest = account.clone();
+        account
     }
 
-    pub fn gateway_active(&self) -> bool {
-        let cfg = self.cfg();
-        self.force_decode || self.active(&cfg).any(|p| p.uses_gateway())
+    /// The account an API request belongs to. An unknown token means the client writes it
+    /// differently there, so assume the most recent sign-in.
+    pub fn account_for(&self, token: Option<&str>) -> AccountRef {
+        let a = lock(&self.accounts);
+        token
+            .and_then(|t| a.by_token.get(&a.hasher.hash_one(t)))
+            .unwrap_or(&a.latest)
+            .clone()
+    }
+
+    pub fn latest_account(&self) -> AccountRef {
+        self.account_for(None)
+    }
+
+    // ---- plugins ---------------------------------------------------------------------------------
+
+    fn active<'a>(&'a self, live: &'a Live) -> impl Iterator<Item = &'a dyn Plugin> {
+        live.on.iter().map(|i| self.plugins[*i].as_ref())
+    }
+
+    pub fn active_ids(&self) -> Vec<&'static str> {
+        self.active(&self.live()).map(|p| p.info().id).collect()
+    }
+
+    /// Run `f` for each active plugin until it returns false.
+    fn each(&self, account: &AccountRef, mut f: impl FnMut(&dyn Plugin, &mut Cx) -> bool) {
+        let live = self.live();
+        let mut account = lock(account);
+        let mut cx = Cx {
+            cfg: &live.cfg,
+            account: &mut account,
+            paths: &self.paths,
+        };
+        for p in self.active(&live) {
+            if !f(p, &mut cx) {
+                break;
+            }
+        }
     }
 
     pub fn wants_request(&self, method: &str, route: &str) -> bool {
-        let cfg = self.cfg();
-        self.active(&cfg).any(|p| p.wants_request(method, route))
+        let live = self.live();
+        self.active(&live)
+            .any(|p| plugins::wants_request(p, method, route))
     }
 
     pub fn wants_response(&self, method: &str, route: &str) -> bool {
-        let cfg = self.cfg();
-        self.active(&cfg).any(|p| p.wants_response(method, route))
+        let live = self.live();
+        self.active(&live)
+            .any(|p| plugins::wants_response(p, method, route))
     }
 
-    pub fn on_request(&self, req: &mut Request) -> Option<Reply> {
-        let cfg = self.cfg();
-        let mut account = self.account.lock().unwrap();
-        account.record_request(&req.method, &req.route, req.body.as_ref());
-        let mut cx = Cx {
-            cfg: &cfg,
-            account: &mut account,
-            paths: &self.paths,
-        };
-        for p in self.active(&cfg) {
-            if let Some(reply) = p.on_request(&mut cx, req) {
-                tracing::debug!(
-                    "{}: answered {} {} locally ({})",
-                    p.info().id,
-                    req.method,
-                    req.route,
-                    reply.status
-                );
-                return Some(reply);
+    pub fn on_request(&self, account: &AccountRef, req: &mut Request) -> Option<Reply> {
+        lock(account).record_request(&req.method, &req.route, req.body.as_ref());
+        let mut reply = None;
+        self.each(account, |p, cx| {
+            reply = plugins::request(p, cx, req);
+            if reply.is_some() {
+                let id = p.info().id;
+                tracing::debug!("{id}: answered {} {} locally", req.method, req.route);
             }
-        }
-        None
+            reply.is_none()
+        });
+        reply
     }
 
-    pub fn on_response(&self, req: &Request, res: &mut Response) {
-        let cfg = self.cfg();
-        let mut account = self.account.lock().unwrap();
-        let mut cx = Cx {
-            cfg: &cfg,
-            account: &mut account,
-            paths: &self.paths,
-        };
-        for p in self.active(&cfg) {
-            let before = res.changed;
-            p.on_response(&mut cx, req, res);
-            // A plugin can't "un-change" an earlier one; keep the flag monotonic.
-            res.changed |= before;
-        }
+    pub fn on_response(&self, account: &AccountRef, req: &Request, res: &mut Response) {
+        self.each(account, |p, cx| {
+            plugins::response(p, cx, req, res);
+            true
+        });
     }
 
-    pub fn on_dispatch(&self, payload: Val) -> Dispatch {
-        let cfg = self.cfg();
-        let mut account = self.account.lock().unwrap();
-        if payload.get("op").and_then(Val::as_i64) == Some(0)
+    pub fn on_dispatch(&self, account: &AccountRef, payload: Val) -> Dispatch {
+        if payload.op() == Some(0)
             && let (Some(t), Some(d)) = (payload.str_at(&["t"]), payload.get("d"))
         {
-            account.track(t, d);
+            lock(account).track(t, d);
         }
         let mut d = Dispatch {
             payload,
@@ -194,32 +266,19 @@ impl App {
             changed: false,
             drop: false,
         };
-        let mut cx = Cx {
-            cfg: &cfg,
-            account: &mut account,
-            paths: &self.paths,
-        };
-        for p in self.active(&cfg) {
-            p.on_dispatch(&mut cx, &mut d);
-            if d.drop {
-                break;
-            }
-        }
+        self.each(account, |p, cx| {
+            plugins::dispatch(p, cx, &mut d);
+            !d.drop
+        });
         d
     }
 
-    pub fn on_send(&self, payload: &mut Val) -> bool {
-        let cfg = self.cfg();
-        let mut account = self.account.lock().unwrap();
-        let mut cx = Cx {
-            cfg: &cfg,
-            account: &mut account,
-            paths: &self.paths,
-        };
+    pub fn on_send(&self, account: &AccountRef, payload: &mut Val) -> bool {
         let mut changed = false;
-        for p in self.active(&cfg) {
-            changed |= p.on_send(&mut cx, payload);
-        }
+        self.each(account, |p, cx| {
+            changed |= p.on_send(cx, payload);
+            true
+        });
         changed
     }
 }

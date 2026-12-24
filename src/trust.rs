@@ -73,18 +73,43 @@ fn login_keychain() -> std::path::PathBuf {
         .join("Library/Keychains/login.keychain-db")
 }
 
-/// Whether the store Discord reads on this system already trusts a Fishcord CA.
-pub fn is_trusted() -> bool {
+/// The certificates in some PEM text, without line breaks so they can be compared.
+#[cfg(unix)]
+fn certificates(pem: &str) -> Vec<String> {
+    pem.split("-----BEGIN CERTIFICATE-----")
+        .skip(1)
+        .filter_map(|c| c.split("-----END CERTIFICATE-----").next())
+        .map(|c| c.split_whitespace().collect())
+        .collect()
+}
+
+/// Whether the store Discord reads on this system trusts this CA. An older one with the same name
+/// doesn't count: Discord would refuse the connection.
+pub fn is_trusted(ca: &Path) -> bool {
+    #[cfg(unix)]
+    let listed = |cmd: &mut Command| {
+        let (Ok(out), Ok(ours)) = (cmd.output(), std::fs::read_to_string(ca)) else {
+            return false;
+        };
+        let ours = certificates(&ours);
+        let theirs = certificates(&String::from_utf8_lossy(&out.stdout));
+        !ours.is_empty() && ours.iter().all(|c| theirs.contains(c))
+    };
     #[cfg(target_os = "macos")]
     {
-        // Being in the keychain isn't enough: look for it among the user's trust settings.
-        Command::new("/usr/bin/security")
+        // Being in the keychain isn't enough: it must also be among the user's trust settings.
+        listed(
+            Command::new("/usr/bin/security")
+                .args(["find-certificate", "-a", "-p", "-c", CA_NAME])
+                .arg(login_keychain()),
+        ) && Command::new("/usr/bin/security")
             .arg("dump-trust-settings")
             .output()
             .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains(CA_NAME))
     }
     #[cfg(windows)]
     {
+        let _ = ca;
         Command::new("certutil")
             .args(["-user", "-verifystore", "Root", CA_NAME])
             .output()
@@ -93,12 +118,12 @@ pub fn is_trusted() -> bool {
     #[cfg(all(unix, not(target_os = "macos")))]
     {
         let db = dirs::home_dir().unwrap_or_default().join(".pki/nssdb");
-        Command::new("certutil")
-            .arg("-d")
-            .arg(format!("sql:{}", db.display()))
-            .args(["-L", "-n", CA_NAME])
-            .output()
-            .is_ok_and(|o| o.status.success())
+        listed(
+            Command::new("certutil")
+                .arg("-d")
+                .arg(format!("sql:{}", db.display()))
+                .args(["-L", "-a", "-n", CA_NAME]),
+        )
     }
 }
 
@@ -156,10 +181,16 @@ pub fn uninstall() -> Result<()> {
     #[cfg(all(unix, not(target_os = "macos")))]
     for db in nss_dbs() {
         if db.join("cert9.db").exists() {
-            let _ = run(Command::new("certutil")
-                .arg("-d")
-                .arg(format!("sql:{}", db.display()))
-                .args(["-D", "-n", CA_NAME]));
+            // One at a time: an earlier CA may still be there under the same name.
+            for _ in 0..10 {
+                let deleted = run(Command::new("certutil")
+                    .arg("-d")
+                    .arg(format!("sql:{}", db.display()))
+                    .args(["-D", "-n", CA_NAME]));
+                if deleted.is_err() {
+                    break;
+                }
+            }
             println!("removed from {}", db.display());
         }
     }
@@ -167,11 +198,35 @@ pub fn uninstall() -> Result<()> {
     run(Command::new("certutil").args(["-user", "-delstore", "Root", CA_NAME]))?;
     #[cfg(target_os = "macos")]
     {
-        // `-t` removes the trust settings along with the certificate.
-        run(Command::new("/usr/bin/security")
-            .args(["delete-certificate", "-c", CA_NAME, "-t"])
-            .arg(login_keychain()))?;
+        // By hash, because deleting by name fails when an earlier CA is still there too. `-t`
+        // removes the trust settings along with the certificate.
+        let found = Command::new("/usr/bin/security")
+            .args(["find-certificate", "-a", "-Z", "-c", CA_NAME])
+            .arg(login_keychain())
+            .output()?;
+        for hash in String::from_utf8_lossy(&found.stdout)
+            .lines()
+            .filter_map(|l| l.strip_prefix("SHA-1 hash: "))
+        {
+            run(Command::new("/usr/bin/security")
+                .args(["delete-certificate", "-Z", hash.trim(), "-t"])
+                .arg(login_keychain()))?;
+        }
         println!("removed from your login keychain");
     }
     Ok(())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compares_certificates_whatever_the_line_breaks() {
+        let a = "junk\n-----BEGIN CERTIFICATE-----\nAB\nCD\n-----END CERTIFICATE-----\n";
+        let b = "-----BEGIN CERTIFICATE-----\r\nABCD\r\n-----END CERTIFICATE-----";
+        assert_eq!(certificates(a), certificates(b));
+        assert_eq!(certificates(&format!("{a}{b}")).len(), 2);
+        assert!(certificates("nothing").is_empty());
+    }
 }

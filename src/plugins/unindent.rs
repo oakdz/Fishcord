@@ -3,9 +3,7 @@
 
 //! Remove the shared indentation from code blocks you send (Vencord: Unindent).
 
-use super::{Cx, Info, Plugin, Request};
-use crate::config::Config;
-use crate::val::Val;
+use super::{Cx, Info, Outgoing, Plugin};
 
 pub struct Unindent;
 
@@ -58,27 +56,14 @@ impl Plugin for Unindent {
             name: "Unindent",
             vencord: "Unindent",
             about: "Strip shared indentation from code blocks you send.",
-            tags: &["chat", "utility"],
+            tags: &["sending", "utility"],
         }
     }
-    fn enabled(&self, cfg: &Config) -> bool {
-        cfg.plugins.unindent.enabled
+    fn edits_text(&self) -> bool {
+        true
     }
-    fn wants_request(&self, method: &str, route: &str) -> bool {
-        super::is_message_write(method, route)
-    }
-    fn on_request(&self, _cx: &mut Cx, req: &mut Request) -> Option<super::Reply> {
-        if !self.wants_request(&req.method, &req.route) {
-            return None;
-        }
-        let body = req.body.as_mut()?;
-        let text = body.str_at(&["content"])?;
-        let fixed = unindent(text);
-        if fixed != text {
-            body.set("content", Val::Str(fixed));
-            req.body_changed = true;
-        }
-        None
+    fn on_text(&self, _cx: &mut Cx, out: &Outgoing) -> Option<String> {
+        Some(unindent(out.text))
     }
 }
 

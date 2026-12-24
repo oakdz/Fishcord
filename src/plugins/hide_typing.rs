@@ -20,9 +20,6 @@ impl Plugin for HideTyping {
             tags: &["chat", "privacy"],
         }
     }
-    fn uses_gateway(&self) -> bool {
-        true
-    }
     fn on_dispatch(&self, _cx: &mut Cx, d: &mut Dispatch) {
         if d.event() == Some("TYPING_START") {
             d.drop = true;

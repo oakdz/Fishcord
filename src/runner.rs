@@ -6,73 +6,84 @@
 use crate::app::App;
 use crate::config::{Config, Paths};
 use crate::launch::{self, Client};
-use crate::proxy;
-use anyhow::{Context, Result};
+use crate::{host, proxy};
+use anyhow::{Context, Result, bail};
 use std::time::{Duration, Instant};
+use tokio::process::{Child, Command};
 use tokio::sync::oneshot;
+
+/// The command and client kind of `fishcord launch`.
+type Launch = (Vec<String>, Client);
+
+fn client(cfg: &Config, paths: &Paths, (mut args, kind): Launch) -> Result<Child> {
+    if args.is_empty() && kind == Client::Auto {
+        args = launch::configured(cfg);
+    }
+    let cmd = launch::command(&args, &cfg.listen, paths, kind)?;
+    tracing::info!("starting {:?}", cmd.get_program());
+    Command::from(cmd).spawn().context("starting Discord")
+}
 
 pub async fn run(
     paths: Paths,
-    launch_args: Option<(Vec<String>, Client)>,
+    launch: Option<Launch>,
     shutdown: Option<oneshot::Receiver<()>>,
     started: Option<std::sync::mpsc::Sender<String>>,
 ) -> Result<()> {
     let cfg = Config::load_or_init(&paths.config)?;
     let listen = cfg.listen.clone();
+    let listener = match proxy::bind(&listen).await {
+        Ok(l) => l,
+        Err(_) if host::healthy(&listen) => {
+            let Some(launch) = launch else {
+                bail!("Fishcord is already running on {listen} (`fishcord stop` ends it)");
+            };
+            // The service or tray does the work; just start Discord with it.
+            tracing::info!("using the Fishcord already running on {listen}");
+            client(&cfg, &paths, launch)?.wait().await?;
+            return Ok(());
+        }
+        Err(e) => return Err(e).with_context(|| format!("listening on {listen}")),
+    };
     let app = App::new(paths.clone(), cfg, false)?;
     app.spawn_reloader();
-    let listener = proxy::bind(&listen)
-        .await
-        .with_context(|| format!("listening on {listen}"))?;
     if let Some(started) = started {
         let _ = started.send(format!("Running on {listen}"));
     }
-    tracing::info!("Fishcord listening on {listen} (plugins: {})", {
-        let cfg = app.cfg();
-        app.plugins
-            .iter()
-            .filter(|p| p.enabled(&cfg))
-            .map(|p| p.info().id)
-            .collect::<Vec<_>>()
-            .join(", ")
-    });
+    tracing::info!(
+        "Fishcord listening on {listen} (plugins: {})",
+        app.active_ids().join(", ")
+    );
     let server = tokio::spawn(proxy::serve(app.clone(), listener));
 
-    let shutdown = wait_for_shutdown(shutdown);
-    tokio::pin!(shutdown);
-    if let Some((mut args, kind)) = launch_args {
-        if args.is_empty() && kind == Client::Auto {
-            args = launch::configured(&app.cfg());
-        }
-        let cmd = launch::command(&args, &listen, &paths, kind)?;
-        tracing::info!("starting {:?}", cmd.get_program());
-        let started = Instant::now();
-        let mut child = tokio::process::Command::from(cmd)
-            .spawn()
-            .context("starting Discord")?;
+    let done = async {
         tokio::select! {
-            status = child.wait() => {
-                let status = status?;
-                // Launchers (Update.exe, flatpak) hand off and exit at once: keep serving then.
-                if started.elapsed() < Duration::from_secs(15) {
-                    tracing::info!("launcher exited ({status}); still serving");
-                    shutdown.await;
-                } else {
-                    tracing::info!("Discord exited ({status})");
-                }
-            }
-            _ = &mut shutdown => {}
+            _ = wait_for_shutdown(shutdown) => {}
+            _ = app.quit.notified() => tracing::info!("asked to quit"),
         }
-        return Ok(());
-    }
+    };
+    let discord = async {
+        let Some(launch) = launch else {
+            return std::future::pending().await;
+        };
+        let started = Instant::now();
+        let status = client(&app.cfg(), &paths, launch)?.wait().await?;
+        // Launchers (Update.exe, flatpak) hand off and exit at once: keep serving then.
+        if started.elapsed() < Duration::from_secs(15) {
+            tracing::info!("launcher exited ({status}); still serving");
+            std::future::pending::<()>().await;
+        }
+        tracing::info!("Discord exited ({status})");
+        anyhow::Ok(())
+    };
     tokio::select! {
+        r = discord => r,
         r = server => {
             r??;
-            anyhow::bail!("proxy server stopped unexpectedly");
-        },
-        _ = &mut shutdown => {}
+            bail!("proxy server stopped unexpectedly")
+        }
+        _ = done => Ok(()),
     }
-    Ok(())
 }
 
 async fn wait_for_shutdown(shutdown: Option<oneshot::Receiver<()>>) {

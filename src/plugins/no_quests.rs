@@ -30,11 +30,8 @@ impl Plugin for NoQuests {
             name: "No Quests",
             vencord: "Questify",
             about: "Hide Discord Quests and stop the client enrolling in or tracking them.",
-            tags: &["privacy", "utility"],
+            tags: &["appearance", "privacy"],
         }
-    }
-    fn uses_gateway(&self) -> bool {
-        true
     }
     fn wants_request(&self, method: &str, route: &str) -> bool {
         is_quest_list(method, route) || is_quest_write(method, route)

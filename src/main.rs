@@ -42,6 +42,8 @@ enum Cmd {
         #[arg(long, hide = true)]
         data: Option<std::path::PathBuf>,
     },
+    /// Stop a Fishcord that runs in the background.
+    Stop,
     /// Run the proxy and start Discord Phoenix (or another client) through it. Optional: the client command.
     Launch {
         /// Launch the stock / normal Phoenix install (~/.config/discord/phoenix-*)
@@ -212,6 +214,18 @@ fn main() -> Result<()> {
                 ))
             }
         }
+        Cmd::Stop => {
+            let listen = Config::load_or_init(&paths.config)?.listen;
+            println!(
+                "{}",
+                if fishcord::host::stop_running(&listen)? {
+                    "stopped"
+                } else {
+                    "not running"
+                }
+            );
+            Ok(())
+        }
         Cmd::Service { command } => service::handle(command, &paths),
         Cmd::Setup => setup(&paths),
         Cmd::Trust => {
@@ -220,29 +234,7 @@ fn main() -> Result<()> {
             trust::install(&ca.ca_pem_path)
         }
         Cmd::Untrust => trust::uninstall(),
-        Cmd::Plugins => {
-            let cfg = Config::load_or_init(&paths.config)?;
-            let mut text = String::new();
-            for p in plugins::all() {
-                let i = p.info();
-                let on = if p.enabled(&cfg) { "on " } else { "off" };
-                let vencord = if i.vencord == "-" {
-                    String::new()
-                } else {
-                    format!("  (upstream: {})", i.vencord)
-                };
-                text.push_str(&format!(
-                    "{on}  {:<22} {:<24} [{}]{vencord}\n      {}\n",
-                    i.id,
-                    i.name,
-                    i.tags.join(", "),
-                    i.about
-                ));
-            }
-            text.push_str(&format!("\nConfig: {}\n", paths.config.display()));
-            write_out(&text);
-            Ok(())
-        }
+        Cmd::Plugins => list_plugins(&paths),
         Cmd::Enable { name } => switch(&paths, &name, Some(true)),
         Cmd::Disable { name } => switch(&paths, &name, Some(false)),
         Cmd::Toggle { name } => switch(&paths, &name, None),
@@ -254,6 +246,7 @@ fn main() -> Result<()> {
             }
             ConfigAction::Set { path, value } => {
                 let mut cfg = Config::load_or_init(&paths.config)?;
+                check_choice(&path, &value)?;
                 let change = cfg.set_value(&path, &value)?;
                 cfg.save(&paths.config)?;
                 println!("{change}");
@@ -341,10 +334,15 @@ fn init_logging(paths: &Paths, tray_mode: bool) -> Result<()> {
         let log_dir = paths.data.join("logs");
         std::fs::create_dir_all(&log_dir)
             .with_context(|| format!("creating log directory {}", log_dir.display()))?;
+        let path = log_dir.join("fishcord.log");
+        // Keep one old log, so it can't grow for ever.
+        if std::fs::metadata(&path).is_ok_and(|m| m.len() > 5 * 1024 * 1024) {
+            let _ = std::fs::rename(&path, log_dir.join("fishcord.old.log"));
+        }
         let log = OpenOptions::new()
             .create(true)
             .append(true)
-            .open(log_dir.join("fishcord.log"))
+            .open(&path)
             .context("opening Fishcord log")?;
         tracing_subscriber::fmt()
             .with_env_filter(filter)
@@ -380,6 +378,7 @@ fn attach_console() -> Result<()> {
 }
 
 fn setup(paths: &Paths) -> Result<()> {
+    let first_time = !paths.config.exists();
     let mut cfg = Config::load_or_init(&paths.config)?;
     println!("config: {}", paths.config.display());
     if let Some(p) = launch::find_phoenix() {
@@ -400,7 +399,8 @@ fn setup(paths: &Paths) -> Result<()> {
             "gate shim: libfishcord_gate.so not found beside the binary (build the whole workspace: cargo build --release)"
         ),
     }
-    if let Some(v) = vencord::find() {
+    // Only the first time: running setup again must not undo choices made since.
+    if first_time && let Some(v) = vencord::find() {
         let changes = vencord::import(&v, &mut cfg)?;
         cfg.save(&paths.config)?;
         println!(
@@ -430,6 +430,44 @@ fn setup(paths: &Paths) -> Result<()> {
     Ok(())
 }
 
+fn list_plugins(paths: &Paths) -> Result<()> {
+    let cfg = Config::load_or_init(&paths.config)?;
+    let all = plugins::all();
+    let mut text = String::new();
+    for (tag, title) in plugins::CATEGORIES {
+        text.push_str(&format!("{title}\n"));
+        for i in all.iter().map(|p| p.info()).filter(|i| i.tags[0] == *tag) {
+            let on = if cfg.plugin_enabled(i.id) == Some(true) {
+                "on "
+            } else {
+                "off"
+            };
+            text.push_str(&format!("  {on}  {:<22} {}\n", i.id, i.about));
+        }
+        text.push('\n');
+    }
+    text.push_str(&format!("Config: {}\n", paths.config.display()));
+    write_out(&text);
+    Ok(())
+}
+
+/// Options with a fixed list of values: catch a typo here, where it can be explained.
+fn check_choice(path: &str, value: &str) -> Result<()> {
+    let mut parts = path.splitn(3, '.');
+    let (Some("plugins"), Some(id), Some(key)) = (parts.next(), parts.next(), parts.next()) else {
+        return Ok(());
+    };
+    let Some(list) = plugins::choices(id, key) else {
+        return Ok(());
+    };
+    let value = value.trim().trim_matches('"');
+    if !list.iter().any(|(v, _)| *v == value) {
+        let known: Vec<String> = list.iter().map(|(v, _)| format!("{v:?}")).collect();
+        anyhow::bail!("{path} can be one of: {}", known.join(", "));
+    }
+    Ok(())
+}
+
 fn switch(paths: &Paths, name: &str, to: Option<bool>) -> Result<()> {
     let mut cfg = Config::load_or_init(&paths.config)?;
     let now = cfg
@@ -439,12 +477,13 @@ fn switch(paths: &Paths, name: &str, to: Option<bool>) -> Result<()> {
     cfg.set_plugin(name, on)?;
     cfg.save(&paths.config)?;
     println!("{name}: {}", if on { "on" } else { "off" });
-    let gateway = plugins::all()
+    let reload = plugins::all()
         .iter()
-        .any(|p| p.info().id == name && p.uses_gateway());
-    if gateway && on && !now {
+        .any(|p| p.info().id == name && p.needs_reload());
+    if reload && on != now {
         println!(
-            "(gateway plugin: takes effect when Discord reconnects; Ctrl+R in Discord does that)"
+            "(press {} in Discord to see it everywhere)",
+            plugins::RELOAD_KEYS
         );
     }
     Ok(())
@@ -473,35 +512,24 @@ fn write_out(text: &str) {
 }
 
 fn show_log(paths: &Paths, n: usize) -> Result<()> {
-    let p = paths.message_log();
-    let text = std::fs::read_to_string(&p).unwrap_or_default();
-    let lines: Vec<&str> = text.lines().collect();
-    if lines.is_empty() {
-        println!("nothing logged yet ({})", p.display());
+    let path = paths.message_log();
+    let entries = fishcord::message_log::read(&path)
+        .with_context(|| format!("reading {}", path.display()))?;
+    if entries.is_empty() {
+        println!("nothing logged yet ({})", path.display());
     }
-    for l in &lines[lines.len().saturating_sub(n)..] {
-        let v: serde_json::Value = serde_json::from_str(l).unwrap_or_default();
-        let s = |k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string();
-        let place = if s("guild").is_empty() {
-            format!("channel {}", s("channel"))
+    let mut text = String::new();
+    for e in entries.iter().take(n).rev() {
+        let (time, who, place) = (&e.time, &e.author, &e.place);
+        text.push_str(&if e.edited {
+            format!(
+                "{time}  ✏ {who} in {place}: {:?} → {:?}\n",
+                e.was, e.content
+            )
         } else {
-            s("guild")
-        };
-        match s("kind").as_str() {
-            "edited" => println!(
-                "{}  ✏ {} in {place}: {:?} → {:?}",
-                s("time"),
-                s("author"),
-                s("was"),
-                s("content")
-            ),
-            _ => println!(
-                "{}  🗑 {} in {place}: {:?}",
-                s("time"),
-                s("author"),
-                s("content")
-            ),
-        }
+            format!("{time}  🗑 {who} in {place}: {:?}\n", e.content)
+        });
     }
+    write_out(&text);
     Ok(())
 }
