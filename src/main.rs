@@ -313,6 +313,13 @@ fn main() -> Result<()> {
 /// What a plain `fishcord` does: the tray on Windows, the window for a double-clicked Mac app,
 /// otherwise the proxy in the foreground.
 fn default_command() -> Cmd {
+    #[cfg(target_os = "macos")]
+    if fishcord::macos::is_menu_bar_helper() {
+        return Cmd::Tray {
+            config: None,
+            data: None,
+        };
+    }
     #[cfg(all(feature = "gui", target_os = "macos"))]
     if !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
         return Cmd::Gui;

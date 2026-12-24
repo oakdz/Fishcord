@@ -338,6 +338,8 @@ pub fn command(args: &[String], addr: &str, paths: &Paths, kind: Client) -> Resu
     }
     #[cfg(not(target_os = "linux"))]
     let _ = &client;
+    #[cfg(target_os = "macos")]
+    let cmd = crate::macos::through_launch_services(cmd);
     Ok(cmd)
 }
 

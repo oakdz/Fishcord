@@ -478,6 +478,12 @@ async fn two_accounts_stay_apart() {
     assert_eq!(id(Some("mine")), Some(1));
     assert_eq!(id(Some("other")), Some(2));
     assert_eq!(id(Some("unknown")), Some(2), "falls back to the latest");
+
+    let open = || rig.app.stats.gateways.load(Ordering::Relaxed);
+    assert_eq!(open(), 2);
+    drop(a);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(open(), 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]

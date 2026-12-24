@@ -44,6 +44,9 @@ bundle() {
 	<key>LSMinimumSystemVersion</key><string>$MACOSX_DEPLOYMENT_TARGET</string>
 	<key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
 	<key>NSHighResolutionCapable</key><true/>
+	<!-- Only for macOS versions where Discord has to be started directly; see src/macos.rs. -->
+	<key>NSMicrophoneUsageDescription</key><string>Discord, started by Fishcord, uses the microphone in calls.</string>
+	<key>NSCameraUsageDescription</key><string>Discord, started by Fishcord, uses the camera in video calls.</string>
 	$4
 </dict>
 </plist>

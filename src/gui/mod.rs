@@ -162,7 +162,7 @@ fn start_discord(paths: &Paths, cfg: &Config) -> Result<Arc<AtomicBool>> {
     let chosen = launch::configured(cfg);
     let automatic = chosen.is_empty();
     match launch::command(&chosen, &cfg.listen, paths, launch::Client::Auto) {
-        Ok(cmd) => host::spawn_detached(cmd),
+        Ok(cmd) => host::spawn_client(cmd),
         Err(e) if automatic => {
             tracing::warn!("{e:#}");
             Err(anyhow!(
@@ -386,12 +386,16 @@ impl Window {
         }
     }
 
+    /// Whether quitting would cut Discord off.
     fn discord_uses_us(&self) -> bool {
-        matches!(self.host.state(), State::Hosted(_))
-            && self
-                .discord
-                .as_ref()
-                .is_some_and(|d| d.load(Ordering::Relaxed))
+        let State::Hosted(app) = self.host.state() else {
+            return false;
+        };
+        let started_here = self
+            .discord
+            .as_ref()
+            .is_some_and(|d| d.load(Ordering::Relaxed));
+        started_here || app.stats.gateways.load(Ordering::Relaxed) > 0
     }
 
     fn close(&mut self, ctx: &egui::Context, keep_running: bool) {
@@ -449,7 +453,8 @@ impl Window {
             State::Hosted(app) => {
                 let account = app.latest_account();
                 let account = crate::app::lock(&account);
-                let who = match account.user_id {
+                let connected = app.stats.gateways.load(Ordering::Relaxed) > 0;
+                let who = match account.user_id.filter(|_| connected) {
                     Some(id) => format!("Signed in as {}", account.name_of(id)),
                     None => "Waiting for Discord".into(),
                 };

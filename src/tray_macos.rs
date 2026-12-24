@@ -139,18 +139,25 @@ impl MenuBar {
         cfg.save(&self.paths.config)
     }
 
-    fn launch_discord(&self) -> Result<()> {
-        if launch::discord_running() {
-            anyhow::bail!("Discord is already open. Quit it first, then launch it from here.");
-        }
-        let cfg = Config::load_or_init(&self.paths.config)?;
-        let cmd = launch::command(
-            &launch::configured(&cfg),
-            &cfg.listen,
-            &self.paths,
-            launch::Client::Auto,
-        )?;
-        host::spawn_detached(cmd).map(|_| ())
+    /// Off the main thread: finding and starting Discord takes a moment.
+    fn launch_discord(&self) {
+        let paths = self.paths.clone();
+        std::thread::spawn(move || {
+            let start = || -> Result<()> {
+                if launch::discord_running() {
+                    anyhow::bail!(
+                        "Discord is already open. Quit it first, then launch it from here."
+                    );
+                }
+                let cfg = Config::load_or_init(&paths.config)?;
+                let chosen = launch::configured(&cfg);
+                let cmd = launch::command(&chosen, &cfg.listen, &paths, launch::Client::Auto)?;
+                host::spawn_client(cmd).map(|_| ())
+            };
+            if let Err(e) = start() {
+                notify::desktop("Fishcord", &format!("{e:#}"));
+            }
+        });
     }
 
     fn clicked(&mut self, event: &MenuEvent, event_loop: &ActiveEventLoop) -> Result<()> {
@@ -159,7 +166,7 @@ impl MenuBar {
         } else if event.id == *self.open.id() {
             host::spawn_self("gui")?;
         } else if event.id == *self.launch.id() {
-            self.launch_discord()?;
+            self.launch_discord();
         } else if event.id == *self.login.id() {
             let want = self.login.is_checked();
             if let Err(e) = macos::set_autostart(want) {

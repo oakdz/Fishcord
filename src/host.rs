@@ -10,7 +10,8 @@ use crate::proxy;
 use anyhow::{Context, Result};
 use std::io::{Read, Write};
 use std::net::TcpStream;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -158,29 +159,49 @@ pub fn stop_running(listen: &str) -> Result<bool> {
 pub fn spawn_self(subcommand: &str) -> Result<()> {
     #[cfg(target_os = "macos")]
     if let Some(cmd) = crate::macos::bundled(subcommand) {
-        return spawn_detached(cmd).map(|_| ());
+        return spawn_quietly(cmd).map(reap);
     }
     let exe = std::env::current_exe().context("finding the fishcord binary")?;
     let mut cmd = Command::new(exe);
     cmd.arg(subcommand);
-    spawn_detached(cmd).map(|_| ())
+    spawn_quietly(cmd).map(reap)
 }
 
-/// Spawn without tying the child to our terminal, and reap it when it exits.
-pub fn spawn_detached(mut cmd: Command) -> Result<Arc<std::sync::atomic::AtomicBool>> {
-    use std::sync::atomic::{AtomicBool, Ordering};
+/// Collect a child's exit status whenever it ends, so it doesn't linger as a zombie.
+fn reap(mut child: Child) {
+    std::thread::spawn(move || child.wait());
+}
+
+/// Spawn without tying the child to our terminal.
+fn spawn_quietly(mut cmd: Command) -> Result<Child> {
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
         cmd.process_group(0);
     }
     let program = cmd.get_program().to_string_lossy().into_owned();
-    let mut child = cmd
-        .stdin(Stdio::null())
+    cmd.stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .with_context(|| format!("starting {program}"))?;
+        .with_context(|| format!("starting {program}"))
+}
+
+/// Start Discord. The flag it returns turns false when Discord quits. Takes a moment, to notice a
+/// Discord that fails right away.
+pub fn spawn_client(cmd: Command) -> Result<Arc<AtomicBool>> {
+    let mut child = spawn_quietly(cmd)?;
+    for _ in 0..10 {
+        std::thread::sleep(Duration::from_millis(100));
+        match child.try_wait()? {
+            Some(status) if !status.success() => {
+                anyhow::bail!("Discord quit right away ({status})")
+            }
+            // Launchers (Update.exe, flatpak) hand off and exit.
+            Some(_) => return Ok(Arc::new(AtomicBool::new(false))),
+            None => {}
+        }
+    }
     let alive = Arc::new(AtomicBool::new(true));
     let flag = alive.clone();
     std::thread::spawn(move || {
@@ -202,6 +223,24 @@ mod tests {
             }
         }
         panic!("proxy never started");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn notices_a_client_that_fails_or_quits() {
+        let sh = |script: &str| {
+            let mut c = Command::new("/bin/sh");
+            c.args(["-c", script]);
+            c
+        };
+        let error = spawn_client(sh("exit 3")).unwrap_err().to_string();
+        assert!(error.contains("quit right away"), "{error}");
+        assert!(spawn_client(Command::new("/no/such/discord")).is_err());
+        assert!(!spawn_client(sh("exit 0")).unwrap().load(Ordering::Relaxed));
+        let alive = spawn_client(sh("sleep 1.3")).unwrap();
+        assert!(alive.load(Ordering::Relaxed));
+        std::thread::sleep(Duration::from_millis(800));
+        assert!(!alive.load(Ordering::Relaxed));
     }
 
     #[test]

@@ -75,6 +75,8 @@ pub struct App {
 pub struct Stats {
     pub decoded: std::sync::atomic::AtomicU64,
     pub undecodable: std::sync::atomic::AtomicU64,
+    /// Open gateway connections: Discord is running and signed in through Fishcord.
+    pub gateways: std::sync::atomic::AtomicUsize,
     /// The last client to connect refused the local CA.
     pub untrusted: std::sync::atomic::AtomicBool,
 }

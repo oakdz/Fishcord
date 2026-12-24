@@ -70,6 +70,11 @@ fn helper_exe(exe: &Path) -> Option<PathBuf> {
     helper.is_file().then_some(helper)
 }
 
+/// Whether this process is the menu bar helper app.
+pub fn is_menu_bar_helper() -> bool {
+    std::env::current_exe().is_ok_and(|exe| exe.to_string_lossy().contains(HELPER))
+}
+
 /// How to start `gui` or `tray` from inside Fishcord.app. None for a plain binary.
 pub fn bundled(subcommand: &str) -> Option<Command> {
     let exe = std::env::current_exe().ok()?;
@@ -86,6 +91,43 @@ pub fn bundled(subcommand: &str) -> Option<Command> {
         }
         _ => None,
     }
+}
+
+/// Start an app through LaunchServices instead of running its program directly.
+///
+/// macOS holds the program that started another one responsible for what it does: Discord would ask
+/// for the microphone in Fishcord's name, and be killed for it, because Fishcord has no use for one.
+/// Commands that aren't an app's main program stay as they are.
+pub fn through_launch_services(cmd: Command) -> Command {
+    let Some(app) = Path::new(cmd.get_program())
+        .ancestors()
+        .find(|p| p.extension().is_some_and(|e| e == "app"))
+        .map(Path::to_path_buf)
+    else {
+        return cmd;
+    };
+    // Without arguments `open` prints its options. Old versions can't pass the proxy settings on.
+    let options = Command::new("/usr/bin/open").output();
+    if !options.is_ok_and(|o| String::from_utf8_lossy(&o.stderr).contains("--env")) {
+        return cmd;
+    }
+    open_command(&app, &cmd)
+}
+
+fn open_command(app: &Path, cmd: &Command) -> Command {
+    let mut open = Command::new("/usr/bin/open");
+    // New instance, and stay until it quits so we can tell when Discord is gone.
+    open.args(["-n", "-W", "-a"]).arg(app);
+    for (key, value) in cmd.get_envs() {
+        if let Some(value) = value {
+            let mut pair = key.to_os_string();
+            pair.push("=");
+            pair.push(value);
+            open.arg("--env").arg(pair);
+        }
+    }
+    open.arg("--args").args(cmd.get_args());
+    open
 }
 
 /// Open a file or folder with its default app.
@@ -379,6 +421,32 @@ mod tests {
             "/Applications/Fish & <Chips>.app/Contents/MacOS/fishcord"
         );
         std::fs::remove_file(&file).ok();
+    }
+
+    #[test]
+    fn apps_start_through_launch_services_with_everything_they_need() {
+        let mut cmd = Command::new("/Applications/Discord.app/Contents/MacOS/Discord");
+        cmd.arg("--proxy-server=http://x")
+            .env("HTTPS_PROXY", "http://x");
+        let open = open_command(Path::new("/Applications/Discord.app"), &cmd);
+        let args: Vec<_> = open.get_args().map(|a| a.to_str().unwrap()).collect();
+        assert_eq!(
+            args,
+            [
+                "-n",
+                "-W",
+                "-a",
+                "/Applications/Discord.app",
+                "--env",
+                "HTTPS_PROXY=http://x",
+                "--args",
+                "--proxy-server=http://x"
+            ]
+        );
+        // This machine is new enough to do it, and plain programs are left alone.
+        assert_eq!(through_launch_services(cmd).get_program(), "/usr/bin/open");
+        let plain = through_launch_services(Command::new("/usr/bin/true"));
+        assert_eq!(plain.get_program(), "/usr/bin/true");
     }
 
     #[test]

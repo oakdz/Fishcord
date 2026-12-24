@@ -179,6 +179,22 @@ fn presence_update(v: &Val) -> Option<Val> {
     }
 }
 
+/// Counts a gateway connection for as long as it lives.
+struct Counted(Arc<App>);
+
+impl Counted {
+    fn new(app: Arc<App>) -> Counted {
+        app.stats.gateways.fetch_add(1, Ordering::Relaxed);
+        Counted(app)
+    }
+}
+
+impl Drop for Counted {
+    fn drop(&mut self) {
+        self.0.stats.gateways.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
 struct Bridge {
     app: Arc<App>,
     codec: Codec,
@@ -282,6 +298,7 @@ where
         codec.encoding,
         codec.compression
     );
+    let _counted = Counted::new(app.clone());
     let (mut c_tx, mut c_rx) = client.split();
     let (mut u_tx, mut u_rx) = upstream.split();
     let mut inflater = Inflater::new(codec.compression)?;
