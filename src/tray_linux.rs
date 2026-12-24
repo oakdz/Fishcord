@@ -77,14 +77,19 @@ impl AshTray {
     }
 
     fn launch_discord(&self) {
-        let r =
-            launch::command(&[], &self.listen, &self.paths, launch::Client::Auto).and_then(|cmd| {
-                let mut cmd = cmd;
-                cmd.stdin(std::process::Stdio::null())
-                    .stdout(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null());
-                cmd.spawn().context("starting Discord")
-            });
+        let r = launch::command(
+            &launch::configured(&self.cfg),
+            &self.listen,
+            &self.paths,
+            launch::Client::Auto,
+        )
+        .and_then(|cmd| {
+            let mut cmd = cmd;
+            cmd.stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null());
+            cmd.spawn().context("starting Discord")
+        });
         match r {
             Ok(mut child) => {
                 tracing::info!("started Discord (pid {})", child.id());
@@ -201,6 +206,20 @@ impl ksni::Tray for AshTray {
             );
         }
 
+        #[cfg(feature = "gui")]
+        items.push(
+            StandardItem {
+                label: "Open Fishcord".into(),
+                icon_name: "fishcord".into(),
+                activate: Box::new(|_: &mut Self| {
+                    if let Err(e) = crate::host::spawn_self("gui") {
+                        notify::desktop("Fishcord", &format!("{e:#}"));
+                    }
+                }),
+                ..Default::default()
+            }
+            .into(),
+        );
         items.push(
             StandardItem {
                 label: "Launch Discord through Fishcord".into(),

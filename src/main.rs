@@ -29,7 +29,13 @@ struct Cli {
 enum Cmd {
     /// Run the proxy in the console. Point a client at it with `--proxy-server=http://127.0.0.1:18463`.
     Run,
-    /// Run the proxy or service controller as a tray icon (Windows notification area, Linux tray).
+    /// Open the Fishcord window: plugins, settings, message log and setup.
+    #[cfg(all(
+        feature = "gui",
+        any(target_os = "linux", target_os = "macos", windows)
+    ))]
+    Gui,
+    /// Run the proxy as a tray icon (Windows notification area, Linux tray, macOS menu bar).
     Tray {
         #[arg(long, hide = true)]
         config: Option<std::path::PathBuf>,
@@ -47,7 +53,7 @@ enum Cmd {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         command: Vec<String>,
     },
-    /// Install and manage the proxy service (Windows service, or systemd user service on Linux).
+    /// Install and manage the proxy service (Windows service, systemd user service, or launchd agent on macOS).
     Service {
         #[command(subcommand)]
         command: ServiceCmd,
@@ -123,16 +129,18 @@ fn main() -> Result<()> {
             error.exit();
         }
     };
+    let bare = cli.cmd.is_none();
+    let command = cli.cmd.unwrap_or_else(default_command);
     let service_mode = cfg!(windows)
         && matches!(
-            cli.cmd.as_ref(),
-            Some(Cmd::Service {
+            command,
+            Cmd::Service {
                 command: ServiceCmd::Run { .. }
-            })
+            }
         );
     let mut paths = Paths::resolve();
-    match cli.cmd.as_ref() {
-        Some(Cmd::Tray { config, data }) => {
+    match &command {
+        Cmd::Tray { config, data } => {
             if let Some(config) = config {
                 paths.config = config.clone();
             }
@@ -140,39 +148,40 @@ fn main() -> Result<()> {
                 paths.data = data.clone();
             }
         }
-        Some(Cmd::Service {
+        Cmd::Service {
             command: ServiceCmd::Run { config, data },
-        }) => {
+        } => {
             paths.config = config.clone();
             paths.data = data.clone();
         }
         _ => {}
     }
-    let tray_mode = cfg!(windows)
-        && (cli.cmd.is_none()
-            || matches!(
-                cli.cmd.as_ref(),
-                Some(Cmd::Tray { .. } | Cmd::Launch { .. })
-            ));
-    // A Linux tray started without a terminal (app menu, autostart) logs to the file as well.
-    #[cfg(target_os = "linux")]
+    let tray_mode =
+        cfg!(windows) && (bare || matches!(command, Cmd::Tray { .. } | Cmd::Launch { .. }));
+    // A tray or window started without a terminal (app menu, Finder, login) logs to the file as well.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     let tray_mode = tray_mode
-        || (matches!(cli.cmd.as_ref(), Some(Cmd::Tray { .. }))
+        || (matches!(command, Cmd::Tray { .. })
             && !std::io::IsTerminal::is_terminal(&std::io::stderr()));
+    #[cfg(all(
+        feature = "gui",
+        any(target_os = "linux", target_os = "macos", windows)
+    ))]
+    let tray_mode = tray_mode
+        || (matches!(command, Cmd::Gui)
+            && (cfg!(windows) || !std::io::IsTerminal::is_terminal(&std::io::stderr())));
     #[cfg(windows)]
     if !tray_mode && !service_mode {
         attach_console()?;
     }
     init_logging(&paths, tray_mode || service_mode)?;
 
-    let result = match cli.cmd.unwrap_or(if cfg!(windows) {
-        Cmd::Tray {
-            config: None,
-            data: None,
-        }
-    } else {
-        Cmd::Run
-    }) {
+    let result = match command {
+        #[cfg(all(
+            feature = "gui",
+            any(target_os = "linux", target_os = "macos", windows)
+        ))]
+        Cmd::Gui => fishcord::gui::run(paths),
         Cmd::Run => {
             tokio::runtime::Runtime::new()?.block_on(fishcord::runner::run(paths, None, None, None))
         }
@@ -306,6 +315,23 @@ fn main() -> Result<()> {
         tracing::error!("Fishcord failed: {error:#}");
     }
     result
+}
+
+/// What a plain `fishcord` does: the tray on Windows, the window for a double-clicked Mac app,
+/// otherwise the proxy in the foreground.
+fn default_command() -> Cmd {
+    #[cfg(all(feature = "gui", target_os = "macos"))]
+    if !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+        return Cmd::Gui;
+    }
+    if cfg!(windows) {
+        Cmd::Tray {
+            config: None,
+            data: None,
+        }
+    } else {
+        Cmd::Run
+    }
 }
 
 fn init_logging(paths: &Paths, tray_mode: bool) -> Result<()> {

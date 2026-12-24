@@ -12,7 +12,7 @@ Fishcord ports that plugin model to Rust and moves it down a layer: every Discor
 - **Phoenix:** verified signed-in on the Sunbird-installed Phoenix `2.0.101652` (opt layout); the stock `2.0.101989` build is also supported by the gate locator. Phoenix reads `HTTPS_PROXY` / `ALL_PROXY` and `SSL_CERT_FILE`; Fishcord's launcher sets all of them and generates a PEM bundle of public roots + the local CA. Phoenix's native stack (rustls-platform-verifier 0.7.1 → rustls-native-certs 0.8.5) trusts the bundle without root. Phoenix's CEF module uses the NSS database, which `fishcord trust` updates with `certutil`. A live signed-in run through Fishcord logged `gateway connected (Json, Zstd)` and `signed in: READY`, and `no_track` answered its `/science` calls locally.
 - **Own access gate:** Fishcord locates Phoenix's client-access read function in the binary (`fishcord gate` shows the RVA and literal) and preloads a tiny Rust shim (`libfishcord_gate.so`) that rewrites it in memory to `mov al, 2; ret` before the client draws. Both installed builds are located (`0xff88684` on `2.0.101652`, `0xfdf235e` on `2.0.101989`). No Sunbird loader is needed; nothing on disk is modified; helper child processes are left alone via `FISHCORD_GATE_EXE`.
 - **In-client settings:** Phoenix User Settings now has a **Fishcord UI** page (under *Other*, where the flag-gated Phoenix Dev page was) listing every Fishcord plugin with native Mana switches: title, description and on/off state live from the proxy. Toggling a switch calls Fishcord's local control API and saves `config.toml` immediately. Implemented in `gate-lib/src/ui.rs` by hooking Phoenix's `host::section` render, verified byte-for-byte against Phoenix `2.0.101652`; other builds keep their original page and log `[fishcord-ui] unsupported Phoenix build`.
-- **Local control API:** on the proxy port for loopback: `GET /fishcord/plugins` (tab-separated id, name, description, enabled) and `POST /fishcord/toggle?id=<plugin>&enabled=0|1` (updates the live config and saves it). The settings page uses these; curl works too.
+- **Local control API:** on the proxy port for loopback: `GET /fishcord/plugins` (tab-separated id, name, description, enabled) and `POST /fishcord/toggle?id=<plugin>&enabled=0|1` (updates the live config and saves it). Requests from web pages are refused. The settings page uses these; curl works too.
 - **Plugin API:** 17 plugins (below), mutable REST responses, local API replies, gateway event rewriting/dropping, outbound presence and message rewriting, live config reload, per-plugin typed settings.
 - **Not covered:** UI-only tweaks (custom CSS, extra panels, custom context-menu entries inside GPUI). Those would need per-build binary hooking and are not part of this network-layer port.
 
@@ -52,6 +52,22 @@ FISHCORD_CLIENT=/path/to/DiscordDevelopment ./fishcord-normal-phoenix
 ./fishcord launch --normal -- /path/to/DiscordDevelopment
 ```
 
+### macOS
+
+Releases include `Fishcord-macos-universal.zip` (Apple silicon and Intel, macOS 11+). Unzip it, drag **Fishcord** to Applications and open it. The app isn't notarized, so the first time macOS blocks it: go to System Settings > Privacy & Security and click **Open Anyway**.
+
+In Fishcord, open **Setup** and click **Trust certificate** (macOS asks for your password), then click **Launch Discord**. Discord is looked for in `/Applications` and `~/Applications`; for any other location, drop the Discord app onto the Fishcord window.
+
+Good to know:
+
+- Trusting the certificate is required on macOS. Clients that verify through the system read the keychain and ignore `SSL_CERT_FILE`. It is added to your login keychain for TLS only.
+- **Start in the menu bar at login** (under Setup) keeps the proxy running without the window. `fishcord service install --auto-start` does the same without an icon, as a launchd agent.
+- The access gate opener and the in-client settings page are Linux only. The Mac app launches Discord as it is and uses its own window for settings.
+- The command line works too: `/Applications/Fishcord.app/Contents/MacOS/fishcord plugins`.
+- To remove everything: turn off the login switch, click **Remove certificate**, then delete the app, `~/Library/Application Support/fishcord` and, if you installed it, the service (`fishcord service uninstall`).
+
+To build the app yourself on a Mac: `bash scripts/build-macos.sh`.
+
 ### From source
 
 Requirements: Rust (edition 2024, 1.85+), and on Linux `certutil` (Arch: `nss`, Debian/Ubuntu: `libnss3-tools`, Fedora: `nss-tools`).
@@ -80,14 +96,25 @@ Then quit Discord fully and start it through Fishcord:
 
 `fishcord gate [client]` prints the detected gate RVA, literal, call site and shim path without launching anything. For another client or binary: `fishcord launch -- /path/to/client` (an ELF Phoenix binary still gets the gate shim; scripts and non-Phoenix clients are launched as-is).
 
+## Window
+
+`fishcord gui` (or the Fishcord app on macOS and in the Linux app menu after `fishcord desktop install`) opens a window with:
+
+- **Plugins:** search, switches and every plugin's options. Changes are saved to `config.toml` and apply live.
+- **Messages:** what Message Logger saved.
+- **Setup:** certificate trust, which Discord to launch, start at login, and import from Vencord.
+
+The window runs the proxy itself unless a service, tray icon or `fishcord run` already does. To build without it: `cargo build --release --no-default-features`.
+
 ## CLI
 
 ```
+fishcord gui                 Open the window
 fishcord run                 Run the proxy in the foreground
 fishcord launch [--normal|--plugin] [-- cmd...]
                              Run the proxy and launch Phoenix (stock or plugin-enabled install)
 fishcord setup               First-time setup (config, CA, bundle, trust, import)
-fishcord trust | untrust     Add / remove the local CA from the NSS store
+fishcord trust | untrust     Add / remove the local CA (NSS store, login keychain, Windows store)
 fishcord plugins             List plugins, states, tags and upstream names
 fishcord enable|disable|toggle NAME
 fishcord config get PATH     Read any setting, e.g. plugins.keyword_notify.keywords
@@ -97,8 +124,8 @@ fishcord import-vencord FILE Import choices from Vencord/Testcord/Equicord setti
 fishcord selftest            Live check against real Discord (no login)
 fishcord paths               Show config, CA, bundle, log and detected Phoenix
 fishcord gate [client]       Show the located Phoenix access-gate RVA and shim path
-fishcord service ...         Windows service / systemd user service
-fishcord tray                Tray controller
+fishcord service ...         Windows service / systemd user service / launchd agent
+fishcord tray                Tray controller (menu bar on macOS)
 fishcord desktop ...         Linux app-menu entry + tray autostart
 ```
 

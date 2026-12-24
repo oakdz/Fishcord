@@ -15,7 +15,7 @@
 //! access-gate function in the binary and preloads `libfishcord_gate.so` with `FISHCORD_GATE_RVA`,
 //! so the client opens without a gate and without needing any other mod loader.
 
-use crate::config::Paths;
+use crate::config::{Config, Paths};
 use anyhow::{Result, bail};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -38,10 +38,75 @@ fn which(name: &str) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
+/// macOS apps are folders: turn `Some.app` into the program inside it. Other paths stay as they are.
+fn executable_in(path: PathBuf) -> PathBuf {
+    #[cfg(target_os = "macos")]
+    if let Some(exe) = crate::macos::bundle_executable(&path) {
+        return exe;
+    }
+    path
+}
+
+/// Process names of the Discord clients Fishcord can start.
+const CLIENT_PROCESSES: &[&str] = &[
+    "Discord",
+    "DiscordCanary",
+    "Discord Canary",
+    "DiscordPTB",
+    "Discord PTB",
+    "DiscordDevelopment",
+    "discord-phoenix",
+];
+
+/// Whether a Discord client is already open. A second start would only focus that one, and it would
+/// keep talking to Discord directly.
+pub fn discord_running() -> bool {
+    #[cfg(unix)]
+    {
+        CLIENT_PROCESSES.iter().any(|name| {
+            Command::new("pgrep")
+                .args(["-x", name])
+                .output()
+                .is_ok_and(|o| o.status.success())
+        })
+    }
+    #[cfg(windows)]
+    {
+        Command::new("tasklist")
+            .args(["/FO", "CSV", "/NH"])
+            .output()
+            .is_ok_and(|o| {
+                let list = String::from_utf8_lossy(&o.stdout).into_owned();
+                CLIENT_PROCESSES
+                    .iter()
+                    .any(|name| list.contains(&format!("\"{name}.exe\"")))
+            })
+    }
+}
+
+/// Ask every open Discord client to quit and wait (up to 10 s) until they have.
+pub fn quit_discord() -> Result<()> {
+    for name in CLIENT_PROCESSES {
+        #[cfg(unix)]
+        let _ = Command::new("pkill").args(["-x", name]).output();
+        #[cfg(windows)]
+        let _ = Command::new("taskkill")
+            .args(["/F", "/IM", &format!("{name}.exe")])
+            .output();
+    }
+    for _ in 0..40 {
+        if !discord_running() {
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+    bail!("Discord is still open; quit it yourself and try again")
+}
+
 /// Find the Discord Phoenix binary to launch for the requested client kind.
 pub fn find_phoenix_for(kind: Client) -> Option<PathBuf> {
     if let Some(p) = std::env::var_os("FISHCORD_CLIENT") {
-        let p = PathBuf::from(p);
+        let p = executable_in(PathBuf::from(p));
         if p.is_file() {
             return Some(p);
         }
@@ -63,6 +128,10 @@ pub fn find_phoenix_for(kind: Client) -> Option<PathBuf> {
         }
     }
     if matches!(kind, Client::Normal | Client::Auto) {
+        #[cfg(target_os = "macos")]
+        if let Some(p) = crate::macos::find_phoenix_app() {
+            return Some(p);
+        }
         if let Some(p) = which("discord-phoenix") {
             return Some(p);
         }
@@ -133,7 +202,7 @@ fn is_elf(path: &Path) -> bool {
 /// LD_PRELOAD). The wrapper strips those before handing off to the real opener, so a browser or
 /// other app opened from Phoenix reaches discord.com (and everything else) normally instead of
 /// being pointed at Fishcord's localhost proxy.
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "macos")))]
 fn isolate_link_opener(cmd: &mut Command, paths: &Paths) {
     let wrapper = paths.data.join("bin").join("xdg-open");
     let mut real = which("xdg-open").unwrap_or_else(|| PathBuf::from("/usr/bin/xdg-open"));
@@ -166,14 +235,25 @@ fn isolate_link_opener(cmd: &mut Command, paths: &Paths) {
     cmd.env("PATH", new);
 }
 
+/// The configured client as a command, or nothing when it should be found automatically.
+pub fn configured(cfg: &Config) -> Vec<String> {
+    let client = cfg.client.trim();
+    if client.is_empty() {
+        Vec::new()
+    } else {
+        vec![client.to_string()]
+    }
+}
+
 /// The command for `args` (or the first client of `kind` found), told to use the proxy at `addr`.
 pub fn command(args: &[String], addr: &str, paths: &Paths, kind: Client) -> Result<Command> {
     let url = format!("http://{addr}");
     let flag = format!("--proxy-server={url}");
     let mut client: Option<PathBuf> = None;
     let mut cmd = if let Some((prog, rest)) = args.split_first() {
-        client = Some(PathBuf::from(prog));
-        let mut c = Command::new(prog);
+        let prog = executable_in(PathBuf::from(prog));
+        let mut c = Command::new(&prog);
+        client = Some(prog);
         c.args(rest).arg(&flag);
         c
     } else if let Some(phoenix) = find_phoenix_for(kind) {
@@ -221,7 +301,8 @@ pub fn command(args: &[String], addr: &str, paths: &Paths, kind: Client) -> Resu
     if bundle.is_file() {
         cmd.env("SSL_CERT_FILE", &bundle);
     }
-    #[cfg(unix)]
+    // macOS opens links through LaunchServices, which doesn't pass our environment on.
+    #[cfg(all(unix, not(target_os = "macos")))]
     isolate_link_opener(&mut cmd, paths);
     #[cfg(target_os = "linux")]
     if let Some(client) = client.as_deref()
@@ -305,18 +386,13 @@ fn detect(flag: &str) -> Result<Command> {
 
 #[cfg(target_os = "macos")]
 fn detect(flag: &str) -> Result<Command> {
-    for app in ["Discord", "Discord Canary", "Discord PTB"] {
-        let p = PathBuf::from(format!("/Applications/{app}.app/Contents/MacOS/{app}"));
-        if p.is_file() {
-            let mut c = Command::new(p);
-            c.arg(flag);
-            return Ok(c);
-        }
+    if let Some(p) = crate::macos::find_app(&["Discord", "Discord Canary", "Discord PTB"]) {
+        let mut c = Command::new(p);
+        c.arg(flag);
+        return Ok(c);
     }
     let _ = which;
-    bail!(
-        "no Discord found in /Applications; pass the command: fishcord launch -- /path/to/Discord"
-    )
+    bail!("no Discord found in Applications; pass the app: fishcord launch -- /path/to/Discord.app")
 }
 
 #[cfg(test)]

@@ -4,7 +4,7 @@ default-members = [".", "gate-lib"]
 
 [package]
 name = "fishcord"
-version = "0.5.2"
+version = "0.6.0"
 edition = "2024"
 description = "Fishcord: Vencord-style plugins in Rust for Discord's native Rust client (Phoenix), working at the network layer"
 license = "GPL-3.0-only"
@@ -24,7 +24,6 @@ humantime = "2"
 hyper = { version = "1", features = ["server", "client", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 lru = "0.19"
-notify-rust = "4"
 rcgen = { version = "0.14", features = ["x509-parser"] }
 regex = "1"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
@@ -40,6 +39,18 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 webpki-roots = "1"
 zstd = "0.14"
 
+# macOS notifications go through osascript, so no Objective-C toolchain is needed there.
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+notify-rust = "4"
+
+# The window (`fishcord gui`). Left out on the BSDs, which keep the CLI.
+[target.'cfg(any(target_os = "linux", target_os = "macos", windows))'.dependencies]
+eframe = { version = "0.38", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"], optional = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+tray-icon = "0.21"
+winit = "0.30"
+
 [target.'cfg(windows)'.dependencies]
 tray-icon = "0.21"
 windows-service = "0.8"
@@ -49,6 +60,10 @@ winit = "0.30"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 ksni = "0.3"
+
+[features]
+default = ["gui"]
+gui = ["dep:eframe"]
 
 [profile.release]
 lto = "thin"

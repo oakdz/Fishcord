@@ -66,6 +66,42 @@ fn nss_dbs() -> Vec<PathBuf> {
     v
 }
 
+#[cfg(target_os = "macos")]
+fn login_keychain() -> std::path::PathBuf {
+    dirs::home_dir()
+        .unwrap_or_default()
+        .join("Library/Keychains/login.keychain-db")
+}
+
+/// Whether the store Discord reads on this system already trusts a Fishcord CA.
+pub fn is_trusted() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        // Being in the keychain isn't enough: look for it among the user's trust settings.
+        Command::new("/usr/bin/security")
+            .arg("dump-trust-settings")
+            .output()
+            .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains(CA_NAME))
+    }
+    #[cfg(windows)]
+    {
+        Command::new("certutil")
+            .args(["-user", "-verifystore", "Root", CA_NAME])
+            .output()
+            .is_ok_and(|o| o.status.success())
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let db = dirs::home_dir().unwrap_or_default().join(".pki/nssdb");
+        Command::new("certutil")
+            .arg("-d")
+            .arg(format!("sql:{}", db.display()))
+            .args(["-L", "-n", CA_NAME])
+            .output()
+            .is_ok_and(|o| o.status.success())
+    }
+}
+
 pub fn install(ca: &Path) -> Result<()> {
     #[cfg(all(unix, not(target_os = "macos")))]
     {
@@ -106,12 +142,10 @@ pub fn install(ca: &Path) -> Result<()> {
     }
     #[cfg(target_os = "macos")]
     {
-        let kc = dirs::home_dir()
-            .unwrap_or_default()
-            .join("Library/Keychains/login.keychain-db");
-        run(Command::new("security")
-            .args(["add-trusted-cert", "-r", "trustRoot", "-k"])
-            .arg(kc)
+        // `-p ssl` limits the trust to TLS server certificates. macOS asks for your password.
+        run(Command::new("/usr/bin/security")
+            .args(["add-trusted-cert", "-r", "trustRoot", "-p", "ssl", "-k"])
+            .arg(login_keychain())
             .arg(ca))?;
         println!("trusted in your login keychain");
     }
@@ -132,6 +166,12 @@ pub fn uninstall() -> Result<()> {
     #[cfg(windows)]
     run(Command::new("certutil").args(["-user", "-delstore", "Root", CA_NAME]))?;
     #[cfg(target_os = "macos")]
-    run(Command::new("security").args(["delete-certificate", "-c", CA_NAME]))?;
+    {
+        // `-t` removes the trust settings along with the certificate.
+        run(Command::new("/usr/bin/security")
+            .args(["delete-certificate", "-c", CA_NAME, "-t"])
+            .arg(login_keychain()))?;
+        println!("removed from your login keychain");
+    }
     Ok(())
 }

@@ -40,7 +40,10 @@ pub async fn run(
 
     let shutdown = wait_for_shutdown(shutdown);
     tokio::pin!(shutdown);
-    if let Some((args, kind)) = launch_args {
+    if let Some((mut args, kind)) = launch_args {
+        if args.is_empty() && kind == Client::Auto {
+            args = launch::configured(&app.cfg());
+        }
         let cmd = launch::command(&args, &listen, &paths, kind)?;
         tracing::info!("starting {:?}", cmd.get_program());
         let started = Instant::now();

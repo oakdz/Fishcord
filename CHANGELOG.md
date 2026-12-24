@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.6.0 — macOS and a window
+
+- New window (`fishcord gui`) on Linux, macOS and Windows: plugin switches and options, saved messages, certificate trust, launching Discord, start at login.
+- macOS: `Fishcord.app` (universal), a menu bar icon (`fishcord tray`), a launchd agent (`fishcord service`), notifications, and Discord lookup in Applications, including `.app` paths. The access gate opener and in-client page remain Linux only.
+- macOS trust is now limited to TLS, and `untrust` also removes the trust settings.
+- Security: the local control API refuses requests from web pages. Before this, any website you visited could switch plugins on or off.
+- `config.toml` is saved atomically, and a switch flipped in Discord no longer undoes a change saved elsewhere in the last two seconds.
+- New `client` setting: which Discord to launch when it isn't found automatically.
+- The Linux app menu entry opens the window (login still starts the tray); run `fishcord desktop install` again to update it.
+
 ## 0.5.2 — plain HTTP proxy + clean link opener
 
 - Fishcord now forwards plain HTTP proxy requests (`GET http://discord.com/...`) over HTTP/1.1 instead of answering 405, so apps with `HTTP_PROXY` pointing at Fishcord reach sites normally (`http://discord.com` redirects to HTTPS and loads through the proxy).

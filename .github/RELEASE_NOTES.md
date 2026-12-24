@@ -7,6 +7,8 @@ Archives are provided for **normal Phoenix** and **plugin Phoenix** on four plat
 - `fishcord-normal-phoenix-freebsd-x86_64.tar.gz` / `fishcord-plugin-phoenix-freebsd-x86_64.tar.gz`
 - `fishcord-normal-phoenix-netbsd-x86_64.tar.gz` / `fishcord-plugin-phoenix-netbsd-x86_64.tar.gz`
 
+**macOS:** `Fishcord-macos-universal.zip` (Apple silicon and Intel). Drag Fishcord to Applications; if macOS blocks it, allow it under System Settings > Privacy & Security. It launches the Discord you have installed.
+
 **normal-phoenix** launches the stock Phoenix install (`fishcord launch --normal`); **plugin-phoenix** launches the plugin-enabled Phoenix install (`fishcord launch --plugin`). Linux archives include `libfishcord_gate.so` (own access gate + in-client Fishcord UI on supported Phoenix builds).
 
 ### Need Discord Phoenix without the access gate?

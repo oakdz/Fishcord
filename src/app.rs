@@ -80,7 +80,8 @@ impl App {
     /// gateway connections. Used by `fishcord enable/disable` and the in-client settings page.
     pub fn set_plugin_enabled(&self, name: &str, on: Option<bool>) -> Result<bool> {
         use anyhow::Context;
-        let mut cfg = (*self.cfg()).clone();
+        // Start from the file: the window or CLI may have saved something the reloader hasn't seen yet.
+        let mut cfg = Config::load(&self.paths.config).unwrap_or_else(|_| (*self.cfg()).clone());
         let current = cfg
             .plugin_enabled(name)
             .with_context(|| format!("no plugin named {name}"))?;

@@ -18,7 +18,16 @@ pub mod etf;
 #[cfg(target_os = "linux")]
 pub mod gate;
 pub mod gateway;
+#[cfg(all(
+    feature = "gui",
+    any(target_os = "linux", target_os = "macos", windows)
+))]
+pub mod gui;
+pub mod host;
+pub mod icon;
 pub mod launch;
+#[cfg(target_os = "macos")]
+pub mod macos;
 pub mod notify;
 pub mod plugins;
 pub mod proxy;
@@ -30,6 +39,8 @@ pub mod state;
 pub mod tray;
 #[cfg(target_os = "linux")]
 pub mod tray_linux;
+#[cfg(target_os = "macos")]
+pub mod tray_macos;
 pub mod trust;
 pub mod val;
 pub mod vencord;

@@ -49,7 +49,30 @@ pub fn plugins_listing(app: &App) -> String {
     out
 }
 
+/// Web pages can send requests to 127.0.0.1 too. Browsers mark those with `Origin` or
+/// `Sec-Fetch-Site`, and a DNS-rebound page carries its own name in `Host`; the in-client page and
+/// curl do neither, so anything that looks like a web page is refused.
+fn from_web_page(headers: &hyper::HeaderMap) -> bool {
+    if headers.contains_key(header::ORIGIN) || headers.contains_key("sec-fetch-site") {
+        return true;
+    }
+    let Some(host) = headers.get(header::HOST).and_then(|h| h.to_str().ok()) else {
+        return true;
+    };
+    let name = match host.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or(""),
+        None => host.split(':').next().unwrap_or(""),
+    };
+    !matches!(name, "127.0.0.1" | "localhost" | "::1")
+}
+
 pub async fn handle(app: Arc<App>, req: Request<Incoming>) -> Response<Body> {
+    if from_web_page(req.headers()) {
+        return text(
+            StatusCode::FORBIDDEN,
+            "the Fishcord control API is not available to web pages\n",
+        );
+    }
     match handle_inner(app, req).await {
         Ok(r) => r,
         Err(e) => text(StatusCode::BAD_REQUEST, format!("{e:#}\n")),
@@ -72,5 +95,41 @@ async fn handle_inner(app: Arc<App>, req: Request<Incoming>) -> Result<Response<
             ))
         }
         _ => Ok(text(StatusCode::NOT_FOUND, "unknown fishcord endpoint\n")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn headers(list: &[(&'static str, &'static str)]) -> hyper::HeaderMap {
+        list.iter()
+            .map(|(k, v)| {
+                (
+                    header::HeaderName::from_static(k),
+                    HeaderValue::from_static(v),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn only_local_programs_may_use_the_control_api() {
+        for host in ["127.0.0.1", "127.0.0.1:18463", "localhost:18463", "[::1]:1"] {
+            assert!(!from_web_page(&headers(&[("host", host)])), "{host}");
+        }
+        assert!(from_web_page(&headers(&[(
+            "host",
+            "rebound.example:18463"
+        )])));
+        assert!(from_web_page(&headers(&[])));
+        assert!(from_web_page(&headers(&[
+            ("host", "127.0.0.1:18463"),
+            ("origin", "https://example.com"),
+        ])));
+        assert!(from_web_page(&headers(&[
+            ("host", "127.0.0.1:18463"),
+            ("sec-fetch-site", "cross-site"),
+        ])));
     }
 }

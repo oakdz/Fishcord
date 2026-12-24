@@ -4,7 +4,7 @@
 #[cfg(any(windows, target_os = "linux"))]
 use anyhow::Context;
 use anyhow::Result;
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 use anyhow::bail;
 
 #[cfg(windows)]
@@ -338,11 +338,21 @@ pub fn run(
         .block_on(crate::tray_linux::run(paths))
 }
 
-#[cfg(not(any(windows, target_os = "linux")))]
+/// macOS: a menu bar icon (see `tray_macos`).
+#[cfg(target_os = "macos")]
+pub fn run(
+    paths: crate::config::Paths,
+    _launch: Option<Vec<String>>,
+    _kind: crate::launch::Client,
+) -> Result<()> {
+    crate::tray_macos::run(paths)
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 pub fn run(
     _paths: crate::config::Paths,
     _launch: Option<Vec<String>>,
     _kind: crate::launch::Client,
 ) -> Result<()> {
-    bail!("the system tray mode is currently available only on Windows and Linux")
+    bail!("the system tray mode is currently available only on Windows, Linux and macOS")
 }

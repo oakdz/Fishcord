@@ -3,12 +3,12 @@
 
 use anyhow::{Result, bail};
 
-/// Service management commands (Windows service, or systemd user service on Linux).
+/// Service management commands (Windows service, systemd user service, or launchd agent on macOS).
 #[derive(clap::Subcommand, Debug)]
 pub enum ServiceCmd {
-    /// Install and start the service (Windows: needs administrator rights; Linux: no root needed).
+    /// Install and start the service (Windows: needs administrator rights; Linux/macOS: no root needed).
     Install {
-        /// Start automatically when Windows boots (Linux: when you log in).
+        /// Start automatically when Windows boots (Linux/macOS: when you log in).
         #[arg(long)]
         auto_start: bool,
         /// Add the tray controller to this user account's login startup.
@@ -913,7 +913,27 @@ pub fn handle(command: crate::service::ServiceCmd, _paths: &crate::config::Paths
     }
 }
 
-#[cfg(not(any(windows, target_os = "linux")))]
+/// macOS: a launchd user agent running `fishcord run` (see `macos`).
+#[cfg(target_os = "macos")]
+pub fn handle(command: crate::service::ServiceCmd, paths: &crate::config::Paths) -> Result<()> {
+    use crate::macos;
+    use crate::service::ServiceCmd;
+    match command {
+        ServiceCmd::Install {
+            auto_start,
+            tray_at_logon,
+        } => macos::service_install(paths, auto_start, tray_at_logon),
+        ServiceCmd::Uninstall => macos::service_uninstall(),
+        ServiceCmd::Start => macos::service_start(),
+        ServiceCmd::Stop => macos::service_stop(),
+        ServiceCmd::Status => macos::service_status(),
+        ServiceCmd::Run { .. } => {
+            bail!("`service run` is used by the Windows service; launchd runs `fishcord run`")
+        }
+    }
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 pub fn handle(_command: crate::service::ServiceCmd, _paths: &crate::config::Paths) -> Result<()> {
-    bail!("service management is available only on Windows and Linux")
+    bail!("service management is available only on Windows, Linux and macOS")
 }

@@ -15,6 +15,8 @@ pub struct Config {
     /// Hosts whose HTTPS traffic Fishcord opens up (`*.` and `-*` wildcards allowed). Everything else
     /// is tunnelled through untouched, e.g. the CDN, media and voice.
     pub intercept: Vec<String>,
+    /// The Discord program (or macOS `.app`) to start. Empty finds it automatically.
+    pub client: String,
     pub plugins: Plugins,
 }
 
@@ -30,6 +32,7 @@ impl Default for Config {
                 "gateway.discord.gg".into(),
                 "gateway-*.discord.gg".into(),
             ],
+            client: String::new(),
             plugins: Plugins::default(),
         }
     }
@@ -395,7 +398,15 @@ impl Config {
              # Plugins: `fishcord plugins`; switch with `fishcord enable NAME` / `fishcord disable NAME`.\n\
              # Settings: `fishcord config get PATH` / `fishcord config set PATH VALUE`.\n\n{body}"
         );
-        std::fs::write(path, text)?;
+        // Write beside it and rename, so the live reloader never reads half a file. Follow a symlinked
+        // config (dotfile managers) instead of replacing the link.
+        let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let tmp = path.with_extension(format!("toml.{}.tmp", std::process::id()));
+        std::fs::write(&tmp, text)?;
+        if let Err(e) = std::fs::rename(&tmp, &path) {
+            std::fs::remove_file(&tmp).ok();
+            return Err(e).with_context(|| format!("saving {}", path.display()));
+        }
         Ok(())
     }
 
